@@ -15,6 +15,10 @@ const ROMA_PROJECT_REF = (() => {
 const ROMA_LEGACY_SESSION_KEY = 'roma_finanzas_auth_v1';
 const ROMA_SESSION_KEY = `roma_finanzas_auth_v2_${ROMA_PROJECT_REF}_${ROMA_BACKEND_MODE}`;
 const ROMA_SESSION_HOURS = 12;
+// Sin internet (o con wifi pero sin datos) la dueña tiene que poder entrar a sus cuentas: la sesión guardada en el
+// teléfono NO se borra por antigüedad hasta pasados estos días. Con red, el servidor sigue mandando: un token
+// vencido lo rechaza y ahí sí se cierra la sesión (ver resume_roma_finanzas_session).
+const ROMA_OFFLINE_GRACE_DAYS = 30;
 
 const romaSupabase = window.supabase.createClient(ROMA_SUPABASE_URL, ROMA_SUPABASE_ANON_KEY, {
     auth: {
@@ -183,9 +187,15 @@ function readRomaSession() {
         const maxAge = ROMA_SESSION_HOURS * 60 * 60 * 1000;
         const tokenExpired = session.expiresAt
             && new Date(session.expiresAt).getTime() <= Date.now();
-        if (!session.loginTime || Date.now() - Number(session.loginTime) > maxAge || tokenExpired) {
-            window.localStorage.removeItem(ROMA_SESSION_KEY);
-            return null;
+        const edad = Date.now() - Number(session.loginTime || 0);
+        if (!session.loginTime || edad > maxAge || tokenExpired) {
+            // Vencida en el teléfono: no se borra todavía. Si hay red, el servidor la valida o la rechaza
+            // al reanudar; si no hay, la dueña entra con lo guardado. Pasada la gracia, sí se borra.
+            const graciaMs = ROMA_OFFLINE_GRACE_DAYS * 24 * 60 * 60 * 1000;
+            if (!session.loginTime || edad > graciaMs) {
+                window.localStorage.removeItem(ROMA_SESSION_KEY);
+                return null;
+            }
         }
 
         return session;
