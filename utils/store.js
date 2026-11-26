@@ -142,8 +142,13 @@ function mergePendingItem(pending, item) {
         if (item.type === 'deleteService' && queued.type === 'service') return false;
         return true;
     });
-    const exists = withoutOpposite.some((queued) => queued.type === item.type && queued.id === item.id);
-    return exists ? withoutOpposite : [...withoutOpposite, { ...item, queuedAt: new Date().toISOString() }];
+    // La version nueva de un cambio sustituye a la anterior SIN cambiar de sitio: el orden de subida
+    // importa (un movimiento va despues de su producto).
+    const nuevo = item.queuedAt ? item : { ...item, queuedAt: new Date().toISOString() };
+    const igual = (queued) => queued.type === item.type && queued.id === item.id;
+    return withoutOpposite.some(igual)
+        ? withoutOpposite.map((queued) => (igual(queued) ? nuevo : queued))
+        : [...withoutOpposite, nuevo];
 }
 
 function preserveLocalUnsyncedCollection(freshRows, localRows, pendingItems, options = {}) {
@@ -300,6 +305,33 @@ function planIncomeInventory(state, income) {
     };
 }
 
+// Sin respuesta en este tiempo, la pantalla sigue: el cambio ya esta en la cola.
+const ROMA_ESPERA_GUARDADO_MS = 6000;
+
+// Une lo que llega del servidor con lo que hay AHORA en el telefono (incluido lo anotado mientras cargaba).
+function unirConServidor(current, freshState) {
+    const merged = preserveLocalUnsyncedState(freshState, current);
+    const pendientes = (merged.pendingSync || current.pendingSync || []).length;
+    const configPendiente = (current.pendingSync || []).some((item) => item.type === 'config');
+    return {
+        ...current,
+        ...merged,
+        ...(configPendiente ? { config: current.config } : {}),
+        loadingFinanceData: false,
+        syncError: pendientes ? 'Quedan cambios en el teléfono. Toca sincronizar para subirlos.' : '',
+        syncStatus: pendientes ? 'pending' : 'synced',
+        isOnline: true,
+        lastSyncAt: new Date().toISOString()
+    };
+}
+
+function materialesConOtroStock(antes = [], despues = []) {
+    return despues.filter((material) => {
+        const original = antes.find((row) => String(row.id) === String(material.id));
+        return original && toNumber(original.stock) !== toNumber(material.stock);
+    });
+}
+
 function applyServerVersion(record, result) {
     if (!record || !result) return record;
     if (toNumber(result.version) > 0) record.version = toNumber(result.version);
@@ -318,7 +350,9 @@ function FinanceProvider({ children }) {
 
     React.useEffect(() => {
         try {
-            if (state.business?.id) {
+            // Solo se guarda lo que ya se cargo del negocio (hydrated). El estado de arranque viene
+            // vacio: guardarlo borraba lo del telefono y la cola de cambios sin subir.
+            if (state.hydrated && state.business?.id) {
                 const savedAt = new Date().toISOString();
                 window.localStorage.setItem(getBusinessStorageKey(state.business.id), JSON.stringify(state));
                 window.localStorage.setItem(`${getBusinessStorageKey(state.business.id)}_updated_at`, savedAt);
@@ -364,6 +398,44 @@ function FinanceProvider({ children }) {
         }));
     }, []);
 
+    const quitarPendientes = React.useCallback((items) => {
+        setState((current) => {
+            const pendingSync = (current.pendingSync || []).filter((item) => !items.includes(item));
+            return { ...current, pendingSync, syncStatus: pendingSync.length ? 'pending' : 'synced' };
+        });
+    }, []);
+
+    // Primero a la cola (queda en el telefono aunque se cierre la app) y despues al servidor.
+    // Solo sale de la cola cuando el servidor confirma. Devuelve true si confirmo a tiempo.
+    const guardarEnServidor = React.useCallback((cambios, mensaje, trabajo) => {
+        const items = cambios.map((cambio) => ({ ...cambio, queuedAt: new Date().toISOString() }));
+        setState((current) => ({
+            ...current,
+            pendingSync: items.reduce(mergePendingItem, current.pendingSync || []),
+            syncStatus: 'pending'
+        }));
+        const avisar = () => setState((current) => ({ ...current, syncError: mensaje }));
+
+        const intento = (async () => {
+            // Sin token (freno o sesion vencida) no se intenta: la via sin token "borra" sin borrar nada.
+            if (!getRomaSessionToken()) throw new Error('Sin sesión activa con el servidor.');
+            await trabajo();
+            quitarPendientes(items);
+            setState((current) => ({ ...current, syncError: '' }));
+            return true;
+        })().catch((error) => {
+            console.error(mensaje, error);
+            avisar();
+            return false;
+        });
+
+        let reloj;
+        const espera = new Promise((listo) => {
+            reloj = setTimeout(() => { avisar(); listo(false); }, ROMA_ESPERA_GUARDADO_MS);
+        });
+        return Promise.race([intento, espera]).finally(() => clearTimeout(reloj));
+    }, [quitarPendientes]);
+
     const pushPendingChanges = React.useCallback(async () => {
         const negocioId = activeBusinessIdRef.current;
         if (!negocioId) throw new Error('No hay negocio activo para sincronizar.');
@@ -372,6 +444,10 @@ function FinanceProvider({ children }) {
         const pending = stateRef.current.pendingSync || [];
 
         for (const item of pending) {
+            if (!getRomaSessionToken()) {
+                throw new Error('Tus cambios siguen guardados en el teléfono. Entra de nuevo o espera un momento.');
+            }
+
             if (item.type === 'income') {
                 const entry = (stateRef.current.incomeEntries || []).find((row) => row.id === item.id);
                 if (entry) await saveRomaFinanceIncome(negocioId, entry);
@@ -429,8 +505,11 @@ function FinanceProvider({ children }) {
             if (item.type === 'config') {
                 await saveRomaFinanceConfig(negocioId, stateRef.current.config);
             }
+
+            // Lo que ya subio sale de la cola: reenviarlo choca por version y la dejaba atascada.
+            quitarPendientes([item]);
         }
-    }, []);
+    }, [quitarPendientes]);
 
     const actions = React.useMemo(() => ({
         async addIncome(entry) {
@@ -447,6 +526,7 @@ function FinanceProvider({ children }) {
                 stateRef.current.config
             );
             const inventoryPlan = planIncomeInventory(stateRef.current, savedEntry);
+            const materialesCambiados = materialesConOtroStock(stateRef.current.materials, inventoryPlan.materials);
 
             setState((current) => ({
                 ...current,
@@ -457,32 +537,25 @@ function FinanceProvider({ children }) {
                 inventoryMovements: inventoryPlan.inventoryMovements
             }));
 
-            if (activeBusinessIdRef.current) {
-                try {
-                    const incomeResult = await saveRomaFinanceIncome(activeBusinessIdRef.current, savedEntry);
-                    applyServerVersion(savedEntry, incomeResult);
+            const negocioId = activeBusinessIdRef.current;
+            if (negocioId) {
+                await guardarEnServidor([
+                    { type: 'income', id: savedEntry.id },
+                    ...inventoryPlan.deletedMovements.map((movement) => ({ type: 'deleteInventoryMovement', id: movement.id })),
+                    ...materialesCambiados.map((material) => ({ type: 'material', id: material.id })),
+                    ...inventoryPlan.newMovements.map((movement) => ({ type: 'inventoryMovement', id: movement.id }))
+                ], 'Cobro guardado en el teléfono. Se subirá cuando haya conexión.', async () => {
+                    applyServerVersion(savedEntry, await saveRomaFinanceIncome(negocioId, savedEntry));
                     for (const movement of inventoryPlan.deletedMovements) {
-                        await deleteRomaFinanceInventoryMovement(activeBusinessIdRef.current, movement.id);
+                        await deleteRomaFinanceInventoryMovement(negocioId, movement.id);
                     }
-                    for (const material of inventoryPlan.materials) {
-                        const original = (stateRef.current.materials || []).find((row) => String(row.id) === String(material.id));
-                        if (original && toNumber(original.stock) !== toNumber(material.stock)) {
-                            const materialResult = await saveRomaFinanceMaterial(activeBusinessIdRef.current, material);
-                            applyServerVersion(material, materialResult);
-                        }
+                    for (const material of materialesCambiados) {
+                        applyServerVersion(material, await saveRomaFinanceMaterial(negocioId, material));
                     }
                     for (const movement of inventoryPlan.newMovements) {
-                        const movementResult = await saveRomaFinanceInventoryMovement(activeBusinessIdRef.current, movement);
-                        applyServerVersion(movement, movementResult);
+                        applyServerVersion(movement, await saveRomaFinanceInventoryMovement(negocioId, movement));
                     }
-                    setState((current) => ({ ...current, syncError: '', syncStatus: (current.pendingSync || []).length ? 'pending' : 'synced' }));
-                } catch (error) {
-                    console.error('No se pudo guardar el ingreso en Supabase:', error);
-                    queueSync({ type: 'income', id: savedEntry.id }, 'Ingreso guardado offline. Sincroniza cuando tengas internet.');
-                    inventoryPlan.newMovements.forEach((movement) => queueSync({ type: 'inventoryMovement', id: movement.id }));
-                    inventoryPlan.deletedMovements.forEach((movement) => queueSync({ type: 'deleteInventoryMovement', id: movement.id }));
-                    inventoryPlan.materials.forEach((material) => queueSync({ type: 'material', id: material.id }));
-                }
+                });
             }
 
             return savedEntry;
@@ -496,34 +569,29 @@ function FinanceProvider({ children }) {
                     .reduce((sum, movement) => sum - toNumber(movement.quantity), 0);
                 return returned > 0 ? { ...material, stock: toNumber(material.stock) + returned } : material;
             });
+            const materialesCambiados = materialesConOtroStock(stateRef.current.materials, restoredMaterials);
             setState((current) => ({
                 ...current,
                 incomeEntries: (current.incomeEntries || []).filter((entry) => String(entry.id) !== String(id)),
                 materials: restoredMaterials,
-                inventoryMovements: (current.inventoryMovements || []).filter((movement) => String(movement.sourceIncomeId || '') !== String(id)),
-                pendingSync: (current.pendingSync || []).filter((item) => !(item.type === 'income' && String(item.id) === String(id)))
+                inventoryMovements: (current.inventoryMovements || []).filter((movement) => String(movement.sourceIncomeId || '') !== String(id))
             }));
 
-            if (activeBusinessIdRef.current) {
-                try {
-                    await deleteRomaFinanceIncome(activeBusinessIdRef.current, id);
+            const negocioId = activeBusinessIdRef.current;
+            if (negocioId) {
+                await guardarEnServidor([
+                    { type: 'deleteIncome', id },
+                    ...linkedMovements.map((movement) => ({ type: 'deleteInventoryMovement', id: movement.id })),
+                    ...materialesCambiados.map((material) => ({ type: 'material', id: material.id }))
+                ], 'Cobro eliminado en el teléfono. Se subirá cuando haya conexión.', async () => {
+                    await deleteRomaFinanceIncome(negocioId, id);
                     for (const movement of linkedMovements) {
-                        await deleteRomaFinanceInventoryMovement(activeBusinessIdRef.current, movement.id);
+                        await deleteRomaFinanceInventoryMovement(negocioId, movement.id);
                     }
-                    for (const material of restoredMaterials) {
-                        const original = (stateRef.current.materials || []).find((row) => String(row.id) === String(material.id));
-                        if (original && toNumber(original.stock) !== toNumber(material.stock)) {
-                            const materialResult = await saveRomaFinanceMaterial(activeBusinessIdRef.current, material);
-                            applyServerVersion(material, materialResult);
-                        }
+                    for (const material of materialesCambiados) {
+                        applyServerVersion(material, await saveRomaFinanceMaterial(negocioId, material));
                     }
-                    setState((current) => ({ ...current, syncError: '', syncStatus: (current.pendingSync || []).length ? 'pending' : 'synced' }));
-                } catch (error) {
-                    console.error('No se pudo eliminar el ingreso en Supabase:', error);
-                    queueSync({ type: 'deleteIncome', id }, 'Ingreso eliminado offline. Sincroniza cuando tengas internet.');
-                    linkedMovements.forEach((movement) => queueSync({ type: 'deleteInventoryMovement', id: movement.id }));
-                    restoredMaterials.forEach((material) => queueSync({ type: 'material', id: material.id }));
-                }
+                });
             }
         },
 
@@ -546,15 +614,11 @@ function FinanceProvider({ children }) {
                     : [savedEntry, ...(current.expenseEntries || [])]
             }));
 
-            if (activeBusinessIdRef.current) {
-                try {
-                    const expenseResult = await saveRomaFinanceExpense(activeBusinessIdRef.current, savedEntry);
-                    applyServerVersion(savedEntry, expenseResult);
-                    setState((current) => ({ ...current, syncError: '', syncStatus: (current.pendingSync || []).length ? 'pending' : 'synced' }));
-                } catch (error) {
-                    console.error('No se pudo guardar el gasto en Supabase:', error);
-                    queueSync({ type: 'expense', id: savedEntry.id }, 'Gasto guardado offline. Sincroniza cuando tengas internet.');
-                }
+            const negocioId = activeBusinessIdRef.current;
+            if (negocioId) {
+                await guardarEnServidor([{ type: 'expense', id: savedEntry.id }], 'Gasto guardado en el teléfono. Se subirá cuando haya conexión.', async () => {
+                    applyServerVersion(savedEntry, await saveRomaFinanceExpense(negocioId, savedEntry));
+                });
             }
 
             return savedEntry;
@@ -563,18 +627,13 @@ function FinanceProvider({ children }) {
         async deleteExpense(id) {
             setState((current) => ({
                 ...current,
-                expenseEntries: (current.expenseEntries || []).filter((entry) => String(entry.id) !== String(id)),
-                pendingSync: (current.pendingSync || []).filter((item) => !(item.type === 'expense' && String(item.id) === String(id)))
+                expenseEntries: (current.expenseEntries || []).filter((item) => String(item.id) !== String(id))
             }));
 
-            if (activeBusinessIdRef.current) {
-                try {
-                    await deleteRomaFinanceExpense(activeBusinessIdRef.current, id);
-                    setState((current) => ({ ...current, syncError: '', syncStatus: (current.pendingSync || []).length ? 'pending' : 'synced' }));
-                } catch (error) {
-                    console.error('No se pudo eliminar el gasto en Supabase:', error);
-                    queueSync({ type: 'deleteExpense', id }, 'Gasto eliminado offline. Sincroniza cuando tengas internet.');
-                }
+            const negocioId = activeBusinessIdRef.current;
+            if (negocioId) {
+                await guardarEnServidor([{ type: 'deleteExpense', id }], 'Gasto eliminado en el teléfono. Se subirá cuando haya conexión.', 
+                    () => deleteRomaFinanceExpense(negocioId, id));
             }
         },
 
@@ -610,15 +669,11 @@ function FinanceProvider({ children }) {
                 };
             });
 
-            if (activeBusinessIdRef.current) {
-                try {
-                    const materialResult = await saveRomaFinanceMaterial(activeBusinessIdRef.current, savedMaterial);
-                    applyServerVersion(savedMaterial, materialResult);
-                    setState((current) => ({ ...current, syncError: '', syncStatus: (current.pendingSync || []).length ? 'pending' : 'synced' }));
-                } catch (error) {
-                    console.error('No se pudo guardar el material en Supabase:', error);
-                    queueSync({ type: 'material', id: savedMaterial.id }, 'Material guardado offline. Sincroniza cuando tengas internet.');
-                }
+            const negocioId = activeBusinessIdRef.current;
+            if (negocioId) {
+                await guardarEnServidor([{ type: 'material', id: savedMaterial.id }], 'Producto guardado en el teléfono. Se subirá cuando haya conexión.', async () => {
+                    applyServerVersion(savedMaterial, await saveRomaFinanceMaterial(negocioId, savedMaterial));
+                });
             }
 
             return savedMaterial;
@@ -627,18 +682,13 @@ function FinanceProvider({ children }) {
         async deleteMaterial(id) {
             setState((current) => ({
                 ...current,
-                materials: (current.materials || []).filter((material) => String(material.id) !== String(id)),
-                pendingSync: (current.pendingSync || []).filter((item) => !(item.type === 'material' && String(item.id) === String(id)))
+                materials: (current.materials || []).filter((item) => String(item.id) !== String(id))
             }));
 
-            if (activeBusinessIdRef.current) {
-                try {
-                    await deleteRomaFinanceMaterial(activeBusinessIdRef.current, id);
-                    setState((current) => ({ ...current, syncError: '', syncStatus: (current.pendingSync || []).length ? 'pending' : 'synced' }));
-                } catch (error) {
-                    console.error('No se pudo eliminar el material en Supabase:', error);
-                    queueSync({ type: 'deleteMaterial', id }, 'Material eliminado offline. Sincroniza cuando tengas internet.');
-                }
+            const negocioId = activeBusinessIdRef.current;
+            if (negocioId) {
+                await guardarEnServidor([{ type: 'deleteMaterial', id }], 'Producto eliminado en el teléfono. Se subirá cuando haya conexión.', 
+                    () => deleteRomaFinanceMaterial(negocioId, id));
             }
         },
 
@@ -668,18 +718,15 @@ function FinanceProvider({ children }) {
                 inventoryMovements: [movement, ...(current.inventoryMovements || [])]
             }));
 
-            if (activeBusinessIdRef.current) {
-                try {
-                    const materialResult = await saveRomaFinanceMaterial(activeBusinessIdRef.current, updatedMaterial);
-                    applyServerVersion(updatedMaterial, materialResult);
-                    const movementResult = await saveRomaFinanceInventoryMovement(activeBusinessIdRef.current, movement);
-                    applyServerVersion(movement, movementResult);
-                    setState((current) => ({ ...current, syncError: '', syncStatus: (current.pendingSync || []).length ? 'pending' : 'synced' }));
-                } catch (error) {
-                    console.error('No se pudo guardar el movimiento de inventario:', error);
-                    queueSync({ type: 'material', id: updatedMaterial.id }, 'Movimiento guardado offline. Sincroniza cuando tengas internet.');
-                    queueSync({ type: 'inventoryMovement', id: movement.id }, 'Movimiento guardado offline. Sincroniza cuando tengas internet.');
-                }
+            const negocioId = activeBusinessIdRef.current;
+            if (negocioId) {
+                await guardarEnServidor([
+                    { type: 'material', id: updatedMaterial.id },
+                    { type: 'inventoryMovement', id: movement.id }
+                ], 'Movimiento guardado en el teléfono. Se subirá cuando haya conexión.', async () => {
+                    applyServerVersion(updatedMaterial, await saveRomaFinanceMaterial(negocioId, updatedMaterial));
+                    applyServerVersion(movement, await saveRomaFinanceInventoryMovement(negocioId, movement));
+                });
             }
 
             return movement;
@@ -709,15 +756,11 @@ function FinanceProvider({ children }) {
                 };
             });
 
-            if (activeBusinessIdRef.current) {
-                try {
-                    const serviceResult = await saveRomaFinanceService(activeBusinessIdRef.current, savedService);
-                    applyServerVersion(savedService, serviceResult);
-                    setState((current) => ({ ...current, syncError: '', syncStatus: (current.pendingSync || []).length ? 'pending' : 'synced' }));
-                } catch (error) {
-                    console.error('No se pudo guardar el servicio en Supabase:', error);
-                    queueSync({ type: 'service', id: savedService.id }, 'Servicio guardado offline. Sincroniza cuando tengas internet.');
-                }
+            const negocioId = activeBusinessIdRef.current;
+            if (negocioId) {
+                await guardarEnServidor([{ type: 'service', id: savedService.id }], 'Servicio guardado en el teléfono. Se subirá cuando haya conexión.', async () => {
+                    applyServerVersion(savedService, await saveRomaFinanceService(negocioId, savedService));
+                });
             }
 
             return savedService;
@@ -729,18 +772,13 @@ function FinanceProvider({ children }) {
 
             setState((current) => ({
                 ...current,
-                services: (current.services || []).filter((item) => String(item.id) !== String(serviceId)),
-                pendingSync: (current.pendingSync || []).filter((item) => !(item.type === 'service' && String(item.id) === String(serviceId)))
+                services: (current.services || []).filter((item) => String(item.id) !== String(serviceId))
             }));
 
-            if (activeBusinessIdRef.current) {
-                try {
-                    await deleteRomaFinanceService(activeBusinessIdRef.current, service);
-                    setState((current) => ({ ...current, syncError: '', syncStatus: (current.pendingSync || []).length ? 'pending' : 'synced' }));
-                } catch (error) {
-                    console.error('No se pudo eliminar el servicio en Supabase:', error);
-                    queueSync({ type: 'deleteService', id: serviceId }, 'Servicio eliminado offline. Sincroniza cuando tengas internet.');
-                }
+            const negocioId = activeBusinessIdRef.current;
+            if (negocioId) {
+                await guardarEnServidor([{ type: 'deleteService', id: serviceId }], 'Servicio eliminado en el teléfono. Se subirá cuando haya conexión.', 
+                    () => deleteRomaFinanceService(negocioId, service));
             }
         },
 
@@ -765,15 +803,11 @@ function FinanceProvider({ children }) {
                 config: nextConfig
             }));
 
-            if (activeBusinessIdRef.current) {
-                try {
-                    const configResult = await saveRomaFinanceConfig(activeBusinessIdRef.current, nextConfig);
-                    applyServerVersion(nextConfig, configResult);
-                    setState((current) => ({ ...current, syncError: '', syncStatus: (current.pendingSync || []).length ? 'pending' : 'synced' }));
-                } catch (error) {
-                    console.error('No se pudo guardar la configuración en Supabase:', error);
-                    queueSync({ type: 'config', id: 'config' }, 'Configuración guardada offline. Sincroniza cuando tengas internet.');
-                }
+            const negocioId = activeBusinessIdRef.current;
+            if (negocioId) {
+                await guardarEnServidor([{ type: 'config', id: 'config' }], 'Configuración guardada en el teléfono. Se subirá cuando haya conexión.', async () => {
+                    applyServerVersion(nextConfig, await saveRomaFinanceConfig(negocioId, nextConfig));
+                });
             }
         },
 
@@ -794,43 +828,36 @@ function FinanceProvider({ children }) {
             } catch (error) {
                 console.warn('No se pudo leer el respaldo IndexedDB:', error);
             }
+            localBusinessState = { ...localBusinessState, hydrated: true };
             stateRef.current = localBusinessState;
 
-            setState((current) => ({
+            setState(() => ({
                 ...localBusinessState,
                 loadingFinanceData: true,
                 syncError: '',
                 business: getBusinessInfoForState(business, localBusinessState.business)
             }));
 
-            try {
-                await pushPendingChanges();
-                const financeState = await loadRomaFinanceData(business);
-                const mergedFinanceState = preserveLocalUnsyncedState(financeState, {
-                    ...localBusinessState,
-                    pendingSync: []
-                });
-                setState((current) => ({
-                    ...current,
-                    ...mergedFinanceState,
-                    loadingFinanceData: false,
-                    syncError: (mergedFinanceState.pendingSync || []).length
-                        ? 'Se conservaron gastos locales pendientes. Toca sincronizar para subirlos a la nube.'
-                        : '',
-                    syncStatus: (mergedFinanceState.pendingSync || []).length ? 'pending' : 'synced',
-                    isOnline: true,
-                    lastSyncAt: new Date().toISOString()
-                }));
-            } catch (error) {
-                console.error('No se pudieron cargar los datos financieros:', error);
-                setState((current) => ({
-                    ...current,
-                    loadingFinanceData: false,
-                    isOnline: navigator.onLine !== false,
-                    syncStatus: (current.pendingSync || []).length > 0 ? 'pending' : 'offline',
-                    syncError: 'Trabajando con datos guardados en este telefono. Sincroniza cuando tengas internet.'
-                }));
-            }
+            const ponerAlDia = (async () => {
+                try {
+                    await pushPendingChanges();
+                    const financeState = await loadRomaFinanceData(business);
+                    if (activeBusinessIdRef.current !== business.id) return;
+                    setState((current) => unirConServidor(current, financeState));
+                } catch (error) {
+                    console.error('No se pudieron cargar los datos financieros:', error);
+                    setState((current) => ({
+                        ...current,
+                        loadingFinanceData: false,
+                        isOnline: navigator.onLine !== false,
+                        syncStatus: (current.pendingSync || []).length > 0 ? 'pending' : 'offline',
+                        syncError: 'Trabajando con datos guardados en este telefono. Sincroniza cuando tengas internet.'
+                    }));
+                }
+            })();
+
+            // La primera vez no hay nada que ensenar y hay que esperar al servidor.
+            if (!localBusinessState.lastSyncAt) await ponerAlDia;
         },
 
         async saveCostSheet(sheet) {
@@ -852,15 +879,11 @@ function FinanceProvider({ children }) {
                     : [savedSheet, ...(current.costSheets || [])]
             }));
 
-            if (activeBusinessIdRef.current) {
-                try {
-                    const sheetResult = await saveRomaFinanceCostSheet(activeBusinessIdRef.current, savedSheet);
-                    applyServerVersion(savedSheet, sheetResult);
-                    setState((current) => ({ ...current, syncError: '', syncStatus: (current.pendingSync || []).length ? 'pending' : 'synced' }));
-                } catch (error) {
-                    console.error('No se pudo guardar la ficha en Supabase:', error);
-                    queueSync({ type: 'costSheet', id: savedSheet.id }, 'Ficha guardada offline. Sincroniza cuando tengas internet.');
-                }
+            const negocioId = activeBusinessIdRef.current;
+            if (negocioId) {
+                await guardarEnServidor([{ type: 'costSheet', id: savedSheet.id }], 'Ficha guardada en el teléfono. Se subirá cuando haya conexión.', async () => {
+                    applyServerVersion(savedSheet, await saveRomaFinanceCostSheet(negocioId, savedSheet));
+                });
             }
 
             return savedSheet;
@@ -914,26 +937,21 @@ function FinanceProvider({ children }) {
 
             let actualizados = 0;
             let fallidos = 0;
-            let primera = true;
             const trabajos = [
                 ...cobros.map((e) => ({ e, tipo: 'income', guardar: saveRomaFinanceIncome })),
                 ...gastos.map((e) => ({ e, tipo: 'expense', guardar: saveRomaFinanceExpense }))
             ];
-            for (const { e, tipo, guardar } of trabajos) {
-                if (!primera) await new Promise((listo) => setTimeout(listo, 120));
-                primera = false;
-                try {
-                    const resultado = await guardar(activeBusinessIdRef.current, e);
-                    applyServerVersion(e, resultado);
-                    actualizados += 1;
-                } catch (error) {
-                    console.error('No se pudo aplicar la tasa a un movimiento:', error);
-                    queueSync({ type: tipo, id: e.id }, 'Tasas aplicadas offline. Sincroniza cuando tengas internet.');
-                    fallidos += 1;
-                }
+            trabajos.forEach(({ e, tipo }) => queueSync({ type: tipo, id: e.id }));
+            const negocioId = activeBusinessIdRef.current;
+            for (const [indice, { e, tipo, guardar }] of trabajos.entries()) {
+                if (indice > 0) await new Promise((listo) => setTimeout(listo, 120));
+                const subio = await guardarEnServidor([{ type: tipo, id: e.id }], 'Tasas guardadas en el teléfono. Se subirán cuando haya conexión.', async () => {
+                    applyServerVersion(e, await guardar(negocioId, e));
+                });
+                if (subio) actualizados += 1;
+                else fallidos += 1;
             }
 
-            setState((st) => ({ ...st, syncStatus: (st.pendingSync || []).length ? 'pending' : 'synced' }));
             return { cobros: cobros.length, gastos: gastos.length, actualizados, fallidos };
         },
 
@@ -973,33 +991,22 @@ function FinanceProvider({ children }) {
 
             let actualizados = 0;
             let fallidos = 0;
-            let primera = true;
-            for (const entry of pendientes) {
+            pendientes.forEach((entry) => queueSync({ type: 'income', id: entry.id }));
+            const negocioId = activeBusinessIdRef.current;
+            for (const [indice, entry] of pendientes.entries()) {
                 // Un respiro entre guardados. Probado en LAG Barberia el
                 // 13-09-2026: 119 escrituras seguidas a toda velocidad se
                 // bloquearon en bloque (ERR_BLOCKED_BY_CLIENT) y no se guardo
                 // ni una; una sola peticion pasaba sin problema. Con 120 ms el
                 // peor caso tarda unos 15 s y no parece un ataque.
-                if (!primera) await new Promise((listo) => setTimeout(listo, 120));
-                primera = false;
-                try {
-                    const resultado = await saveRomaFinanceIncome(activeBusinessIdRef.current, entry);
-                    applyServerVersion(entry, resultado);
-                    actualizados += 1;
-                } catch (error) {
-                    // Uno que falle no puede tumbar los demas: se encola y se
-                    // sigue. Con 119 cobros en el peor caso, cortar a la
-                    // primera dejaria el trabajo a medias sin avisar.
-                    console.error('No se pudo recalcular un cobro:', error);
-                    queueSync({ type: 'income', id: entry.id }, 'Cobros recalculados offline. Sincroniza cuando tengas internet.');
-                    fallidos += 1;
-                }
+                if (indice > 0) await new Promise((listo) => setTimeout(listo, 120));
+                // Uno que falle no puede tumbar los demas: queda en la cola y se sigue.
+                const subio = await guardarEnServidor([{ type: 'income', id: entry.id }], 'Cobros guardados en el teléfono. Se subirán cuando haya conexión.', async () => {
+                    applyServerVersion(entry, await saveRomaFinanceIncome(negocioId, entry));
+                });
+                if (subio) actualizados += 1;
+                else fallidos += 1;
             }
-
-            setState((current) => ({
-                ...current,
-                syncStatus: (current.pendingSync || []).length ? 'pending' : 'synced'
-            }));
 
             return { total: pendientes.length, actualizados, fallidos };
         },
@@ -1007,18 +1014,13 @@ function FinanceProvider({ children }) {
         async deleteCostSheet(id) {
             setState((current) => ({
                 ...current,
-                costSheets: (current.costSheets || []).filter((sheet) => String(sheet.id) !== String(id)),
-                pendingSync: (current.pendingSync || []).filter((item) => !(item.type === 'costSheet' && String(item.id) === String(id)))
+                costSheets: (current.costSheets || []).filter((item) => String(item.id) !== String(id))
             }));
 
-            if (activeBusinessIdRef.current) {
-                try {
-                    await deleteRomaFinanceCostSheet(activeBusinessIdRef.current, id);
-                    setState((current) => ({ ...current, syncError: '', syncStatus: (current.pendingSync || []).length ? 'pending' : 'synced' }));
-                } catch (error) {
-                    console.error('No se pudo eliminar la ficha en Supabase:', error);
-                    queueSync({ type: 'deleteCostSheet', id }, 'Ficha eliminada offline. Sincroniza cuando tengas internet.');
-                }
+            const negocioId = activeBusinessIdRef.current;
+            if (negocioId) {
+                await guardarEnServidor([{ type: 'deleteCostSheet', id }], 'Ficha eliminada en el teléfono. Se subirá cuando haya conexión.', 
+                    () => deleteRomaFinanceCostSheet(negocioId, id));
             }
         },
 
@@ -1034,22 +1036,7 @@ function FinanceProvider({ children }) {
 
                 const business = stateRef.current.business;
                 const freshState = business?.id ? await loadRomaFinanceData(business) : {};
-                const mergedFreshState = preserveLocalUnsyncedState(freshState, {
-                    ...stateRef.current,
-                    pendingSync: []
-                });
-
-                setState((current) => ({
-                    ...current,
-                    ...mergedFreshState,
-                    loadingFinanceData: false,
-                    syncStatus: (mergedFreshState.pendingSync || []).length ? 'pending' : 'synced',
-                    syncError: (mergedFreshState.pendingSync || []).length
-                        ? 'Se conservaron gastos locales pendientes. Toca sincronizar otra vez para subirlos.'
-                        : '',
-                    isOnline: true,
-                    lastSyncAt: new Date().toISOString()
-                }));
+                setState((current) => unirConServidor(current, freshState));
             } catch (error) {
                 console.error('No se pudo sincronizar:', error);
                 setState((current) => ({
@@ -1060,7 +1047,29 @@ function FinanceProvider({ children }) {
                 }));
             }
         }
-    }), [queueSync, pushPendingChanges]);
+    }), [queueSync, pushPendingChanges, guardarEnServidor]);
+
+    // Vuelve la conexion (o se vuelve a la app): se sube solo lo que quedo en el telefono.
+    React.useEffect(() => {
+        let subiendo = false;
+        const subirPendientes = async () => {
+            if (subiendo || document.hidden || navigator.onLine === false) return;
+            if (!activeBusinessIdRef.current || !(stateRef.current.pendingSync || []).length) return;
+            if (!getRomaSessionToken()) return;
+            subiendo = true;
+            try {
+                await actions.syncNow();
+            } finally {
+                subiendo = false;
+            }
+        };
+        window.addEventListener('online', subirPendientes);
+        document.addEventListener('visibilitychange', subirPendientes);
+        return () => {
+            window.removeEventListener('online', subirPendientes);
+            document.removeEventListener('visibilitychange', subirPendientes);
+        };
+    }, [actions]);
 
     const value = React.useMemo(() => ({ state, actions }), [state, actions]);
 

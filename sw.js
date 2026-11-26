@@ -30,7 +30,8 @@ self.addEventListener('activate', (event) => {
     event.waitUntil(
         caches.keys().then((keys) => Promise.all(
             keys
-                .filter((key) => key !== ROMA_FINANZAS_CACHE)
+                // Solo las propias: Cache Storage se comparte con el SW del panel.
+                .filter((key) => key.startsWith('roma-finanzas-') && key !== ROMA_FINANZAS_CACHE)
                 .map((key) => caches.delete(key))
         )).then(() => self.clients.claim())
     );
@@ -51,14 +52,23 @@ self.addEventListener('fetch', (event) => {
     }
 
     if (isNavigation) {
+        const red = fetch(event.request).then((response) => {
+            if (response.ok) {
+                const copy = response.clone();
+                caches.open(ROMA_FINANZAS_CACHE).then((cache) => cache.put('./index.html', copy));
+            }
+            return response;
+        });
+        event.waitUntil(red.then(() => {}, () => {}));
         event.respondWith(
-            fetch(event.request)
-                .then((response) => {
-                    const copy = response.clone();
-                    caches.open(ROMA_FINANZAS_CACHE).then((cache) => cache.put('./index.html', copy));
-                    return response;
-                })
-                .catch(() => caches.match('./index.html'))
+            caches.match('./index.html', { cacheName: ROMA_FINANZAS_CACHE }).then((cached) => {
+                if (!cached) return red;
+                // Datos que no responden: a los 3 s se abre la copia guardada.
+                return Promise.race([
+                    red.catch(() => cached),
+                    new Promise((listo) => setTimeout(() => listo(cached), 3000))
+                ]);
+            })
         );
         return;
     }

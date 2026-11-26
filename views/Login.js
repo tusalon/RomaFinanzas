@@ -36,7 +36,9 @@ function Login({ onLogin, checkingSession }) {
             const result = await loginRomaFinanzas(username, password);
             await onLogin(result);
         } catch (loginError) {
-            setError(loginError.message || 'No se pudo entrar.');
+            setError(navigator.onLine === false
+                ? 'Sin internet. La primera vez, y tras 30 días sin conectarte, hace falta conexión para entrar.'
+                : loginError.message || 'No se pudo entrar.');
         } finally {
             setLoading(false);
         }

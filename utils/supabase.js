@@ -19,6 +19,9 @@ const ROMA_SESSION_HOURS = 12;
 // teléfono NO se borra por antigüedad hasta pasados estos días. Con red, el servidor sigue mandando: un token
 // vencido lo rechaza y ahí sí se cierra la sesión (ver resume_roma_finanzas_session).
 const ROMA_OFFLINE_GRACE_DAYS = 30;
+// Con datos moviles que no responden, la peticion no falla: se queda colgada. Pasado este tiempo
+// se entra con la sesion guardada.
+const ROMA_ESPERA_ENTRADA_MS = 4000;
 
 const romaSupabase = window.supabase.createClient(ROMA_SUPABASE_URL, ROMA_SUPABASE_ANON_KEY, {
     auth: {
@@ -367,15 +370,19 @@ async function getRomaAuthSession() {
     try {
         let business = null;
 
-        if (session.token) {
-            const { data, error } = await romaSupabase.rpc('resume_roma_finanzas_session', {
-                p_token: session.token
-            });
+        if (session.business && navigator.onLine === false) {
+            business = session.business;
+        } else if (session.token) {
+            let reloj;
+            const { data, error } = await Promise.race([
+                romaSupabase.rpc('resume_roma_finanzas_session', { p_token: session.token }),
+                new Promise((_, rechazar) => {
+                    if (session.business) reloj = setTimeout(() => rechazar(new Error('Sin respuesta del servidor.')), ROMA_ESPERA_ENTRADA_MS);
+                })
+            ]).finally(() => clearTimeout(reloj));
             if (error) throw error;
             const result = Array.isArray(data) ? data[0] : data;
             business = result?.business || null;
-        } else if (navigator.onLine === false && session.business) {
-            business = session.business;
         } else {
             window.localStorage.removeItem(ROMA_SESSION_KEY);
             return { session: null, user: null, business: null };
@@ -543,6 +550,9 @@ function registrarFalloFinanzas(error) {
         return;
     }
 
+    // Sin red no se llego al servidor: no hay nada que frenar.
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
     const freno = leerFreno();
     const fallos = (Number(freno.fallos) || 0) + 1;
     if (fallos < ROMA_FRENO_FALLOS_ANTES_DE_ESPERAR) {
@@ -597,10 +607,17 @@ async function applyRomaFinanceChange(operation, payload) {
     }
 
     const motivo = motivoDeRespuesta(data);
-    if (motivo) {
+    // Borrar algo que nunca llego a subir (anotado y borrado sin internet): el servidor lo da por
+    // conflicto porque no lo encuentra. Ya esta borrado; si no, la cola se atasca para siempre.
+    const fila = Array.isArray(data) ? data[0] : data;
+    const yaNoExiste = motivo === 'error_operacion'
+        && String(operation).startsWith('delete_')
+        && !payload?.expected_version
+        && /cambi. en otro dispositivo/i.test(String(fila?.mensaje || ''));
+    if (motivo && !yaNoExiste) {
         if (ROMA_MOTIVOS_SESION_MUERTA.includes(motivo)) marcarSesionFinanzasRechazada();
         else registrarFalloFinanzas({ message: motivo });
-        throw new Error(mensajeDeMotivo(motivo, Array.isArray(data) ? data[0] : data));
+        throw new Error(mensajeDeMotivo(motivo, fila));
     }
 
     registrarExitoFinanzas();
@@ -1108,6 +1125,10 @@ async function loadRomaFinanceData(business) {
     if (!business?.id) throw new Error('No hay negocio activo para cargar finanzas.');
 
     const token = getRomaSessionToken();
+    // Sin token las lecturas directas vuelven vacias sin error y pisarian lo guardado en el telefono.
+    if (!token && ROMA_BACKEND_MODE === 'shared-rpc') {
+        throw new Error('Tu sesión venció o no hay conexión. Entra de nuevo cuando tengas internet.');
+    }
     let catalogServices = null;
     let completedBookings = null;
     let inventoryRows = [];
