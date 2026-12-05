@@ -979,6 +979,9 @@ function FinanceProvider({ children }) {
             }
 
             const porId = new Map(pendientes.map((entry) => [String(entry.id), entry]));
+            const originales = new Map((stateRef.current.incomeEntries || [])
+                .filter((row) => porId.has(String(row.id)))
+                .map((row) => [String(row.id), row]));
             setState((current) => ({
                 ...current,
                 incomeEntries: (current.incomeEntries || []).map((row) => porId.get(String(row.id)) || row)
@@ -989,9 +992,54 @@ function FinanceProvider({ children }) {
                 return { total: pendientes.length, actualizados: 0, fallidos: pendientes.length };
             }
 
+            // Todos de una vez y con el costo calculado en el servidor
+            // (supabase/fase0-servidor.sql). Guardarlos uno a uno no servia: el
+            // servidor conserva el costo de un cobro si no cambian servicio ni
+            // fecha, y al recargar volvian a costo 0. Los que el servidor no
+            // cambie (sin ficha vigente alli) vuelven a como estaban, para que
+            // el telefono no ensene un costo que el servidor no tiene.
+            let sinFuncion = false;
+            let cambiados = 0;
+            const subioJunto = await guardarEnServidor(
+                pendientes.map((entry) => ({ type: 'income', id: entry.id })),
+                'Cobros guardados en el teléfono. Se subirán cuando haya conexión.',
+                async () => {
+                    const filas = await aplicarFichaACobrosEnServidor(pendientes.map((entry) => entry.id));
+                    if (filas === null) {
+                        sinFuncion = true;
+                        throw new Error('El servidor aún no tiene aplicar_ficha_a_cobros_roma_finanzas.');
+                    }
+                    const delServidor = new Map(filas.map((fila) => [String(fila.id), fila]));
+                    cambiados = filas.length;
+                    setState((current) => ({
+                        ...current,
+                        incomeEntries: (current.incomeEntries || []).map((row) => {
+                            const fila = delServidor.get(String(row.id));
+                            if (fila) {
+                                return {
+                                    ...row,
+                                    unitCostMain: toNumber(fila.unit_cost_main),
+                                    costSheetId: fila.cost_sheet_id || '',
+                                    profitMain: toNumber(fila.profit_main),
+                                    margin: toNumber(fila.margin),
+                                    version: toNumber(fila.version) || row.version,
+                                    updatedAt: fila.updated_at || row.updatedAt
+                                };
+                            }
+                            return originales.get(String(row.id)) || row;
+                        })
+                    }));
+                }
+            );
+            if (!sinFuncion) {
+                return subioJunto
+                    ? { total: pendientes.length, actualizados: cambiados, fallidos: 0, sinFicha: pendientes.length - cambiados }
+                    : { total: pendientes.length, actualizados: 0, fallidos: pendientes.length };
+            }
+
+            // Servidor sin la funcion nueva: como antes, uno a uno.
             let actualizados = 0;
             let fallidos = 0;
-            pendientes.forEach((entry) => queueSync({ type: 'income', id: entry.id }));
             const negocioId = activeBusinessIdRef.current;
             for (const [indice, entry] of pendientes.entries()) {
                 // Un respiro entre guardados. Probado en LAG Barberia el

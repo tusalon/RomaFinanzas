@@ -891,6 +891,55 @@ function reconciliarCobrosDeReservas(partesDeReservas = [], guardados = [], cobr
     return nuevas;
 }
 
+// Hora del cobro y moneda de cada cita, por el servidor y con la sesion de
+// Finanzas (supabase/fase0-servidor.sql). Asi la app deja de leer la tabla de
+// reservas con la clave publica, que se va a cerrar. Si el servidor aun no
+// tiene la funcion o no responde, se lee como antes.
+async function cargarCobrosDeReservas(negocioId) {
+    const token = getRomaSessionToken();
+    if (token) {
+        try {
+            const { data, error } = await romaSupabase.rpc('cobros_de_reservas_roma_finanzas', { p_token: token });
+            if (!error && data?.ok === true && Array.isArray(data.cobros)) {
+                const fechas = new Map();
+                const monedas = new Map();
+                data.cobros.forEach((cobro) => {
+                    if (cobro.cobro_registrado_at) fechas.set(String(cobro.id), cobro.cobro_registrado_at);
+                    if (cobro.moneda_cobrada) monedas.set(String(cobro.id), cobro.moneda_cobrada);
+                });
+                return { fechas, monedas };
+            }
+        } catch (error) {
+            // Sin red o sin la funcion: se sigue por el camino de antes.
+        }
+    }
+    const [fechas, monedas] = await Promise.all([
+        cargarFechasCobroReal(negocioId),
+        cargarMonedasCobroReal(negocioId)
+    ]);
+    return { fechas, monedas };
+}
+
+// Pone en el servidor el costo de la ficha a los cobros SIN costo de la lista
+// (supabase/fase0-servidor.sql). El guardado normal de un cobro conserva su
+// costo si no cambian servicio ni fecha, y por eso "aplicar a cobros
+// anteriores" se perdia al recargar. Devuelve las filas que cambiaron, o null
+// si el servidor aun no tiene la funcion.
+async function aplicarFichaACobrosEnServidor(ids) {
+    const token = getRomaSessionToken();
+    if (!token) throw new Error('Sin sesión activa con el servidor.');
+    const { data, error } = await romaSupabase.rpc('aplicar_ficha_a_cobros_roma_finanzas', {
+        p_token: token,
+        p_ids: ids.map(String)
+    });
+    if (error) {
+        if (error.code === 'PGRST202' || error.code === '42883') return null;
+        throw error;
+    }
+    if (data?.ok !== true) throw new Error(`El servidor no aplicó la ficha (${data?.motivo || 'sin motivo'}).`);
+    return Array.isArray(data.cobros) ? data.cobros : [];
+}
+
 // Cuando se registro el cobro de cada cita (reservas.cobro_registrado_at). Si
 // la columna no existe, falla en silencio: sin fechas no se actualiza nada.
 async function cargarFechasCobroReal(negocioId) {
@@ -1221,7 +1270,8 @@ async function loadRomaFinanceData(business) {
     // pide aparte solo la moneda de las citas que la tienen: una consulta
     // pequena. Si la columna aun no existe, falla en silencio y todo sigue
     // como antes (moneda del servicio).
-    const monedaCobradaPorReserva = await cargarMonedasCobroReal(business.id);
+    const cobrosDeReservas = await cargarCobrosDeReservas(business.id);
+    const monedaCobradaPorReserva = cobrosDeReservas.monedas;
     if (monedaCobradaPorReserva.size > 0) {
         bookingIncomeResponse.data = (bookingIncomeResponse.data || []).map((row) => (
             row.moneda_cobrada || !monedaCobradaPorReserva.has(String(row.id))
@@ -1241,7 +1291,7 @@ async function loadRomaFinanceData(business) {
             }
         });
     const manualIncomeEntries = (incomeResponse.data || []).map(mapFinanceIncomeFromDb);
-    const fechasCobroReal = await cargarFechasCobroReal(business.id);
+    const fechasCobroReal = cobrosDeReservas.fechas;
     const newBookingEntries = reconciliarCobrosDeReservas(bookingIncomeEntries, manualIncomeEntries, fechasCobroReal);
 
     if (token && navigator.onLine !== false && validateFinanceConfig(config).length === 0) {
