@@ -305,6 +305,46 @@ function planIncomeInventory(state, income) {
     };
 }
 
+// Desde esta fecha cada cita de la agenda descuenta su material igual que un
+// cobro anotado a mano. Antes solo lo hacian estos, y el aviso "se te acaba"
+// no veia la mayoria de las citas (792 de 843 cobros del mes llegan de la
+// agenda, medido el 05-12-2026). El pasado no se rehace: el stock que la duena
+// tiene puesto ya refleja lo que gasto.
+const DESCUENTO_AGENDA_DESDE = '2026-12-06';
+
+// Las citas de la agenda que aun no descontaron su material, descontadas una
+// tras otra sobre el mismo inventario. Una cita sin ficha o con productos sin
+// stock no genera nada (y se vuelve a mirar en la proxima carga).
+// ponytail: si dos telefonos cargan la misma cita nueva a la vez, los dos
+// crean el mismo movimiento (mismo id). El segundo que carga despues ya lo ve
+// y no repite; el caso simultaneo exacto queda sin cubrir.
+function planMaterialDeCitas(state) {
+    const hoy = getTodayKey();
+    const conMovimiento = new Set((state.inventoryMovements || [])
+        .map((movement) => String(movement.sourceIncomeId || ''))
+        .filter(Boolean));
+    const citas = (state.incomeEntries || []).filter((entry) => (
+        (entry.source === 'reserva' || entry.source === 'rservasroma')
+        && String(entry.date || '') >= DESCUENTO_AGENDA_DESDE
+        && String(entry.date || '') <= hoy
+        && !conMovimiento.has(String(entry.id))
+    ));
+
+    let actual = state;
+    const nuevos = [];
+    citas.forEach((cita) => {
+        const plan = planIncomeInventory(actual, cita);
+        if (!plan.newMovements.length) return;
+        actual = { ...actual, materials: plan.materials, inventoryMovements: plan.inventoryMovements };
+        nuevos.push(...plan.newMovements);
+    });
+
+    return {
+        nuevos,
+        cambiados: materialesConOtroStock(state.materials || [], actual.materials || [])
+    };
+}
+
 // Sin respuesta en este tiempo, la pantalla sigue: el cambio ya esta en la cola.
 const ROMA_ESPERA_GUARDADO_MS = 6000;
 
@@ -1162,6 +1202,38 @@ function FinanceProvider({ children }) {
             }
         }
     }), [queueSync, pushPendingChanges, guardarEnServidor, ponerTasasAlDia]);
+
+    // Despues de cada carga del servidor, las citas nuevas de la agenda
+    // descuentan su material. Va en un efecto, y no justo al cargar, para leer
+    // el estado ya unido con lo que habia en el telefono.
+    React.useEffect(() => {
+        const negocioId = activeBusinessIdRef.current;
+        if (!state.lastSyncAt || !negocioId) return;
+        const plan = planMaterialDeCitas(stateRef.current);
+        if (!plan.nuevos.length) return;
+
+        const cambiadoPorId = new Map(plan.cambiados.map((material) => [String(material.id), material]));
+        const idsNuevos = new Set(plan.nuevos.map((movement) => String(movement.id)));
+        setState((current) => ({
+            ...current,
+            materials: (current.materials || []).map((material) => cambiadoPorId.get(String(material.id)) || material),
+            inventoryMovements: [
+                ...plan.nuevos,
+                ...(current.inventoryMovements || []).filter((movement) => !idsNuevos.has(String(movement.id)))
+            ]
+        }));
+        guardarEnServidor([
+            ...plan.cambiados.map((material) => ({ type: 'material', id: material.id })),
+            ...plan.nuevos.map((movement) => ({ type: 'inventoryMovement', id: movement.id }))
+        ], 'Material de las citas guardado en el teléfono. Se subirá cuando haya conexión.', async () => {
+            for (const material of plan.cambiados) {
+                applyServerVersion(material, await saveRomaFinanceMaterial(negocioId, material));
+            }
+            for (const movement of plan.nuevos) {
+                applyServerVersion(movement, await saveRomaFinanceInventoryMovement(negocioId, movement));
+            }
+        });
+    }, [state.lastSyncAt]);
 
     // Vuelve la conexion (o se vuelve a la app): se sube solo lo que quedo en el telefono.
     React.useEffect(() => {
