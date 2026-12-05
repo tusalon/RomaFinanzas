@@ -408,17 +408,29 @@ function FinanceProvider({ children }) {
             // Solo se guarda lo que ya se cargo del negocio (hydrated). El estado de arranque viene
             // vacio: guardarlo borraba lo del telefono y la cola de cambios sin subir.
             if (state.hydrated && state.business?.id) {
-                const savedAt = new Date().toISOString();
-                window.localStorage.setItem(getBusinessStorageKey(state.business.id), JSON.stringify(state));
-                window.localStorage.setItem(`${getBusinessStorageKey(state.business.id)}_updated_at`, savedAt);
+                const clave = getBusinessStorageKey(state.business.id);
+                // IndexedDB primero y por su cuenta: aguanta mucho mas que
+                // localStorage (unos 5 MB). Antes iba despues, y si localStorage
+                // se llenaba el error cortaba aqui: no se guardaba ninguna copia.
+                saveFinanceStateToIndexedDb(state.business.id, state).catch((error) => {
+                    console.warn('No se pudo actualizar el respaldo IndexedDB:', error);
+                });
+                try {
+                    window.localStorage.setItem(clave, JSON.stringify(state));
+                    window.localStorage.setItem(`${clave}_updated_at`, new Date().toISOString());
+                } catch (error) {
+                    // Lleno: se quita la copia vieja para que al abrir mande la de IndexedDB.
+                    console.warn('localStorage lleno; se sigue con la copia de IndexedDB:', error);
+                    try {
+                        window.localStorage.removeItem(clave);
+                        window.localStorage.removeItem(`${clave}_updated_at`);
+                    } catch (borrado) { /* nada mas que hacer */ }
+                }
                 window.localStorage.setItem(FINANCE_STORAGE_KEY, JSON.stringify({
                     business: state.business,
                     lastSyncAt: state.lastSyncAt,
                     syncStatus: state.syncStatus
                 }));
-                saveFinanceStateToIndexedDb(state.business.id, state).catch((error) => {
-                    console.warn('No se pudo actualizar el respaldo IndexedDB:', error);
-                });
             }
         } catch (error) {
             console.warn('No se pudo guardar el estado local:', error);

@@ -50,3 +50,11 @@ test('el estado de arranque no se guarda encima de lo del teléfono', () => {
     assert.match(store, /if \(state\.hydrated && state\.business\?\.id\)/);
     assert.match(store, /hydrated: true/);
 });
+
+test('con localStorage lleno igual se guarda la copia de IndexedDB, y la vieja no manda al abrir', () => {
+    const efecto = store.slice(store.indexOf('Solo se guarda lo que ya se cargo del negocio'));
+    const indexed = efecto.indexOf('saveFinanceStateToIndexedDb(');
+    const local = efecto.indexOf('window.localStorage.setItem(clave');
+    assert.ok(indexed !== -1 && local !== -1 && indexed < local, 'IndexedDB tiene que ir antes que localStorage');
+    assert.match(efecto.slice(local, local + 900), /removeItem\(clave\)/, 'si localStorage falla, se quita su copia vieja');
+});
