@@ -121,6 +121,7 @@ function App() {
       case 'materials': return <Materials onBack={() => navigate('menu')} />;
       case 'costSheet': return <CostSheet onBack={() => navigate('menu')} />;
       case 'reports': return <Reports onBack={() => navigate('menu')} />;
+      case 'cashClose': return <CashClose />;
       case 'config': return <Config onBack={() => navigate('menu')} />;
       default: return <Dashboard onNavigate={navigate} />;
     }

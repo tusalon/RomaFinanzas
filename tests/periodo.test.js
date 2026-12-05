@@ -8,7 +8,8 @@ const {
     gastosFijosParaRepartir,
     gastosFijosPendientesDelMes,
     getMonthBounds,
-    idsConTasaPorFechaDesfasada
+    idsConTasaPorFechaDesfasada,
+    buildCierreDeCaja
 } = require('../utils/finance.js');
 
 const config = { mainCurrency: 'CUP', desiredMargin: 60, rates: { USD: 400 } };
@@ -196,4 +197,28 @@ test('tasa por fecha: encuentra lo que el servidor guardo con otra tasa', () => 
         { cobros: [], gastos: [] },
         'sin tasas por fecha no hay nada que hacer'
     );
+});
+
+test('cierre de caja: efectivo menos lo pagado, por moneda; transferencias y propinas aparte', () => {
+    const state = {
+        config,
+        incomeEntries: [
+            { id: 'a', date: '2026-12-05', amount: 3000, currency: 'CUP', paymentMethod: 'Cobro real' },
+            { id: 'b', date: '2026-12-05', amount: 2000, currency: 'CUP', paymentMethod: 'Reserva completada' },
+            { id: 'c', date: '2026-12-05', amount: 1500, currency: 'CUP', paymentMethod: 'Transferencia', tipAmount: 200, tipCurrency: 'CUP' },
+            { id: 'd', date: '2026-12-05', amount: 20, currency: 'USD', paymentMethod: 'Efectivo', tipAmount: 2, tipCurrency: 'USD' },
+            { id: 'ayer', date: '2026-12-04', amount: 9999, currency: 'CUP', paymentMethod: 'Efectivo' }
+        ],
+        expenseEntries: [
+            { id: 'g1', date: '2026-12-05', amount: 800, currency: 'CUP' },
+            { id: 'g2', date: '2026-12-05', amount: 5, currency: 'USD' }
+        ]
+    };
+    const cierre = buildCierreDeCaja(state, '2026-12-05');
+    assert.deepEqual(cierre.monedas, [
+        { moneda: 'CUP', efectivo: 5000, transferencia: 1500, estimado: 2000, propinas: 200, salidas: 800, enCaja: 4200 },
+        { moneda: 'USD', efectivo: 20, transferencia: 0, estimado: 0, propinas: 2, salidas: 5, enCaja: 15 }
+    ]);
+    assert.equal(cierre.cobros, 4);
+    assert.equal(cierre.estimados, 1);
 });

@@ -220,6 +220,12 @@ function Dashboard({ onNavigate }) {
                 </button>
             </div>
 
+            <button type="button" onClick={() => onNavigate('cashClose')} className="simple-link-button w-full">
+                <div className="icon-wallet text-green-700"></div>
+                <span><strong>Cerrar la caja</strong><small>Cuánto debe haber en la gaveta hoy</small></span>
+                <div className="icon-chevron-right text-gray-300 ml-auto"></div>
+            </button>
+
             {nextSetup && (
                 <button type="button" onClick={() => onNavigate(nextSetup.view)} className="next-step-card">
                     <div className="w-11 h-11 rounded-full bg-white text-[var(--primary)] flex items-center justify-center shrink-0">

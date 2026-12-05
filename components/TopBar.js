@@ -9,10 +9,11 @@ function TopBar({ view, onBack, onLogout, authUser, syncStatus, pendingCount, la
         costSheet: 'Calcula cuánto te queda',
         reports: 'Cómo va tu negocio',
         history: 'Historial de cobros',
+        cashClose: 'Cierre de caja',
         config: 'Monedas y meta'
     };
 
-    const isSubView = ['services', 'materials', 'costSheet', 'reports', 'history', 'config'].includes(view);
+    const isSubView = ['services', 'materials', 'costSheet', 'reports', 'history', 'config', 'cashClose'].includes(view);
     const syncing = syncStatus === 'syncing';
     const hasPending = Number(pendingCount) > 0;
     const syncTitle = hasPending

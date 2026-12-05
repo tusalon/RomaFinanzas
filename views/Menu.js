@@ -89,6 +89,11 @@ function Menu({ onNavigate }) {
                         <span><strong>Historial de cobros</strong><small>Todos tus cobros, mes por mes</small></span>
                         <div className="icon-chevron-right text-gray-300 ml-auto"></div>
                     </button>
+                    <button type="button" onClick={() => onNavigate('cashClose')} className="simple-link-button">
+                        <div className="icon-wallet text-green-700"></div>
+                        <span><strong>Cierre de caja</strong><small>Cuánto debe haber en la gaveta</small></span>
+                        <div className="icon-chevron-right text-gray-300 ml-auto"></div>
+                    </button>
                     <button type="button" onClick={() => onNavigate('reports')} className="simple-link-button">
                         <div className="icon-chart-no-axes-combined text-green-700"></div>
                         <span><strong>Cómo va tu negocio</strong><small>Semana, mes y servicios</small></span>

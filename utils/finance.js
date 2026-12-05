@@ -641,6 +641,56 @@ function buildServiceStats(period, state) {
     return Object.values(rows).sort((a, b) => b.contribution - a.contribution);
 }
 
+// CIERRE DE CAJA DEL DIA
+// Lo que deberia haber en la gaveta al cerrar, moneda por moneda: lo cobrado
+// ese dia en efectivo menos lo pagado ese dia. Las transferencias van aparte
+// porque no estan en la gaveta. Las citas de la agenda no dicen como se pago:
+// cuentan como efectivo, que es lo comun. Las propinas van aparte (son de
+// quien atendio). Los gastos del dia se cuentan como pagados en efectivo.
+function isTransferPayment(entry) {
+    return normalizeFinanceText(entry?.paymentMethod).includes('transfer');
+}
+
+function buildCierreDeCaja(state, dayKey) {
+    const mainCurrency = state?.config?.mainCurrency || 'CUP';
+    const delDia = (entry) => String(entry?.date || '').slice(0, 10) === dayKey;
+    const cobros = (state?.incomeEntries || []).filter(delDia);
+    const gastos = (state?.expenseEntries || []).filter(delDia);
+    const porMoneda = new Map();
+    const fila = (moneda) => {
+        if (!porMoneda.has(moneda)) {
+            porMoneda.set(moneda, { moneda, efectivo: 0, transferencia: 0, estimado: 0, propinas: 0, salidas: 0 });
+        }
+        return porMoneda.get(moneda);
+    };
+
+    cobros.forEach((entry) => {
+        const moneda = entry.currency || mainCurrency;
+        const amount = toNumber(entry.amount);
+        const row = fila(moneda);
+        if (isTransferPayment(entry)) row.transferencia += amount;
+        else row.efectivo += amount;
+        if (isEstimatedIncome(entry)) row.estimado += amount;
+        if (toNumber(entry.tipAmount) > 0) fila(entry.tipCurrency || moneda).propinas += toNumber(entry.tipAmount);
+    });
+    gastos.forEach((entry) => {
+        fila(entry.currency || mainCurrency).salidas += toNumber(entry.amount);
+    });
+
+    const orden = (moneda) => (moneda === mainCurrency ? -1 : SUPPORTED_CURRENCIES.indexOf(moneda));
+    const monedas = Array.from(porMoneda.values())
+        .map((row) => ({ ...row, enCaja: row.efectivo - row.salidas }))
+        .sort((a, b) => orden(a.moneda) - orden(b.moneda));
+
+    return {
+        dayKey,
+        monedas,
+        cobros: cobros.length,
+        gastos: gastos.length,
+        estimados: cobros.filter(isEstimatedIncome).length
+    };
+}
+
 // Cuantos servicios hace el salon en un mes normal, para repartir los pagos
 // mensuales en la ficha. Antes se usaba "lo que va de mes" tal cual: el dia 1
 // salia 0 y el dia 5, con 20 cobros, la renta entera se repartia entre 20.
@@ -1099,6 +1149,7 @@ if (typeof module !== 'undefined' && module.exports) {
         getIncomeServiceCostMain,
         buildFinancePeriod,
         buildServiceStats,
+        buildCierreDeCaja,
         estimarServiciosDelMes,
         gastosFijosParaRepartir,
         gastosFijosPendientesDelMes,
