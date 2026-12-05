@@ -79,10 +79,11 @@ function Config({ onBack }) {
             await actions.updateConfig({
                 mainCurrency: form.mainCurrency,
                 desiredMargin: toNumber(form.desiredMargin),
-                // historial (tasas por fechas) no es una tasa: se guarda aparte, en
-                // su propio boton. Si entrara aqui, toNumber lo convertiria en 0.
+                // Solo las tasas de monedas. historial (tasas por fechas) y equipo
+                // (pagos a profesionales) tambien viven en rates pero se guardan en
+                // su pantalla; si entraran aqui, toNumber los convertiria en 0.
                 rates: Object.fromEntries(Object.entries(form.rates || {})
-                    .filter(([currency]) => currency !== 'historial')
+                    .filter(([currency]) => SUPPORTED_CURRENCIES.includes(currency))
                     .map(([currency, value]) => [currency, toNumber(value)])),
                 ratesUpdatedAt: new Date().toISOString()
             });

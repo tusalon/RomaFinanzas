@@ -9,7 +9,8 @@ const {
     gastosFijosPendientesDelMes,
     getMonthBounds,
     idsConTasaPorFechaDesfasada,
-    buildCierreDeCaja
+    buildCierreDeCaja,
+    buildPagosEquipo
 } = require('../utils/finance.js');
 
 const config = { mainCurrency: 'CUP', desiredMargin: 60, rates: { USD: 400 } };
@@ -221,4 +222,31 @@ test('cierre de caja: efectivo menos lo pagado, por moneda; transferencias y pro
     ]);
     assert.equal(cierre.cobros, 4);
     assert.equal(cierre.estimados, 1);
+});
+
+test('pagos al equipo: comision sin propinas, renta fija, y una cita de varios servicios cuenta una vez', () => {
+    const state = {
+        config,
+        incomeEntries: [
+            cobro('reserva_10', '2026-12-05', 3000, { bookingId: '10', tipAmount: 300, tipCurrency: 'CUP', tipRateToMain: 1, tipAmountMain: 300 }),
+            cobro('reserva_10__2', '2026-12-05', 1000, { bookingId: '10' }),
+            cobro('reserva_11', '2026-12-06', 2000, { bookingId: '11' }),
+            cobro('reserva_12', '2026-11-30', 9000, { bookingId: '12' }),
+            cobro('manual', '2026-12-05', 500)
+        ]
+    };
+    const equipo = {
+        profesionales: [
+            { id: 1, nombre: 'Yuli', activo: true },
+            { id: 2, nombre: 'Ana', activo: true },
+            { id: 3, nombre: 'Se fue', activo: false }
+        ],
+        citas: [{ id: 10, profesional_id: '1' }, { id: 11, profesional_id: '2' }, { id: 12, profesional_id: '1' }]
+    };
+    const ajustes = { 1: { modo: 'comision', porcentaje: 40 }, 2: { modo: 'renta', renta: 5000, periodo: 'mes' } };
+    const filas = buildPagosEquipo(state, equipo, ajustes, { from: '2026-12-01', to: '2026-12-07' });
+    assert.deepEqual(filas.map((f) => [f.nombre, f.citas, f.cobrado, f.propinas, f.leToca, f.renta, f.periodoRenta]), [
+        ['Yuli', 1, 4000, 300, 1600, 0, 'semana'],
+        ['Ana', 1, 2000, 0, 0, 5000, 'mes']
+    ], 'la que ya no trabaja y no atendio nada no sale');
 });

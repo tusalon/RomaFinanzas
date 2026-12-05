@@ -641,6 +641,56 @@ function buildServiceStats(period, state) {
     return Object.values(rows).sort((a, b) => b.contribution - a.contribution);
 }
 
+// PAGOS AL EQUIPO (opcional y apagado por defecto: muchas trabajan solas)
+// Por profesional y periodo: citas atendidas, lo cobrado y lo que le toca.
+// - comision: un % de lo cobrado, sin propinas (la propina es entera suya).
+// - renta: la profesional paga al salon una renta fija por semana o por mes.
+// - nada: solo se ensena lo que atendio.
+// Quien atendio sale de la agenda (bookingId de la cita); los cobros anotados
+// a mano no tienen profesional. Una cita de varios servicios cuenta una vez.
+function buildPagosEquipo(state, equipo, ajustes = {}, { from, to } = {}) {
+    const config = state?.config || {};
+    const quienAtendio = new Map((equipo?.citas || []).map((cita) => [String(cita.id), String(cita.profesional_id)]));
+    const filas = new Map((equipo?.profesionales || []).map((profesional) => [String(profesional.id), {
+        id: String(profesional.id),
+        nombre: profesional.nombre || 'Profesional',
+        activo: profesional.activo !== false,
+        citas: 0,
+        cobrado: 0,
+        propinas: 0
+    }]));
+    const contadas = new Set();
+
+    (state?.incomeEntries || []).forEach((entry) => {
+        const dia = String(entry.date || '').slice(0, 10);
+        if (!entry.bookingId || dia < from || dia > to) return;
+        const fila = filas.get(quienAtendio.get(String(entry.bookingId)));
+        if (!fila) return;
+        fila.cobrado += getHistoricalAmountMain(entry, config);
+        fila.propinas += getHistoricalTipMain(entry, config);
+        if (!contadas.has(String(entry.bookingId))) {
+            contadas.add(String(entry.bookingId));
+            fila.citas += 1;
+        }
+    });
+
+    return Array.from(filas.values())
+        .map((fila) => {
+            const ajuste = ajustes[fila.id] || {};
+            const modo = ['comision', 'renta'].includes(ajuste.modo) ? ajuste.modo : 'nada';
+            const porcentaje = modo === 'comision' ? toNumber(ajuste.porcentaje) : 0;
+            return {
+                ...fila,
+                modo,
+                porcentaje,
+                leToca: (fila.cobrado * porcentaje) / 100,
+                renta: modo === 'renta' ? toNumber(ajuste.renta) : 0,
+                periodoRenta: ajuste.periodo === 'mes' ? 'mes' : 'semana'
+            };
+        })
+        .filter((fila) => fila.activo || fila.citas > 0);
+}
+
 // CIERRE DE CAJA DEL DIA
 // Lo que deberia haber en la gaveta al cerrar, moneda por moneda: lo cobrado
 // ese dia en efectivo menos lo pagado ese dia. Las transferencias van aparte
@@ -1150,6 +1200,7 @@ if (typeof module !== 'undefined' && module.exports) {
         buildFinancePeriod,
         buildServiceStats,
         buildCierreDeCaja,
+        buildPagosEquipo,
         estimarServiciosDelMes,
         gastosFijosParaRepartir,
         gastosFijosPendientesDelMes,

@@ -920,6 +920,24 @@ async function cargarCobrosDeReservas(negocioId) {
     return { fechas, monedas };
 }
 
+// Profesionales del salon y quien atendio cada cita completada
+// (supabase/fase1-equipo.sql). Solo se usa con los pagos al equipo activados.
+// null si el servidor aun no tiene la funcion.
+async function cargarEquipoDeFinanzas() {
+    const token = getRomaSessionToken();
+    if (!token) throw new Error('Sin sesión activa con el servidor.');
+    const { data, error } = await romaSupabase.rpc('equipo_roma_finanzas', { p_token: token });
+    if (error) {
+        if (error.code === 'PGRST202' || error.code === '42883') return null;
+        throw error;
+    }
+    if (data?.ok !== true) throw new Error(`El servidor no dio el equipo (${data?.motivo || 'sin motivo'}).`);
+    return {
+        profesionales: Array.isArray(data.profesionales) ? data.profesionales : [],
+        citas: Array.isArray(data.citas) ? data.citas : []
+    };
+}
+
 // Rehace en el servidor el dinero de cobros ('income') o gastos ('expense')
 // con la tasa de SU fecha (supabase/fase0-servidor-2-tasas.sql). Devuelve las
 // filas que cambiaron, o null si el servidor aun no tiene la funcion.

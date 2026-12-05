@@ -94,6 +94,11 @@ function Menu({ onNavigate }) {
                         <span><strong>Cierre de caja</strong><small>Cuánto debe haber en la gaveta</small></span>
                         <div className="icon-chevron-right text-gray-300 ml-auto"></div>
                     </button>
+                    <button type="button" onClick={() => onNavigate('team')} className="simple-link-button">
+                        <div className="icon-users text-green-700"></div>
+                        <span><strong>Pagos al equipo</strong><small>Si trabajas con otras profesionales</small></span>
+                        <div className="icon-chevron-right text-gray-300 ml-auto"></div>
+                    </button>
                     <button type="button" onClick={() => onNavigate('reports')} className="simple-link-button">
                         <div className="icon-chart-no-axes-combined text-green-700"></div>
                         <span><strong>Cómo va tu negocio</strong><small>Semana, mes y servicios</small></span>

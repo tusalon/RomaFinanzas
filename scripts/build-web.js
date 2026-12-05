@@ -35,6 +35,7 @@ const sourceOrder = [
     'views/Reports.js',
     'views/History.js',
     'views/CashClose.js',
+    'views/Team.js',
     'views/Config.js',
     'app.js'
 ];
