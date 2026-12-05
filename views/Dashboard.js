@@ -4,110 +4,26 @@ function Dashboard({ onNavigate }) {
     const mainCurrency = state.config.mainCurrency;
     const desiredMargin = toNumber(state.config.desiredMargin);
     const now = new Date();
-    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-    const weekStart = new Date(now);
-    weekStart.setDate(now.getDate() - ((now.getDay() + 6) % 7));
-    weekStart.setHours(0, 0, 0, 0);
+    const todayDate = new Date(`${today}T12:00:00`);
+    const weekStartKey = addDaysToKey(today, -((todayDate.getDay() + 6) % 7));
+    const monthBounds = getMonthBounds(today);
 
-    const dateLabel = now.toLocaleDateString('es-CU', { day: 'numeric', month: 'long' });
-    const monthLabel = now.toLocaleDateString('es-CU', { month: 'long', year: 'numeric' });
-
-    const entryDate = (entry) => new Date(`${entry.date}T00:00:00`);
+    const dateLabel = todayDate.toLocaleDateString('es-CU', { day: 'numeric', month: 'long' });
+    const monthLabel = todayDate.toLocaleDateString('es-CU', { month: 'long', year: 'numeric' });
     const isToday = (entry) => entry.date === today;
-    const isThisWeek = (entry) => entryDate(entry) >= weekStart;
-    const isThisMonth = (entry) => entryDate(entry) >= monthStart;
 
-    const sumIncome = (entries) => entries.reduce((sum, entry) => (
-        sum + getIncomeCollectedMain(entry, state.config)
-    ), 0);
+    // La misma formula que el reporte (utils/finance.js, buildFinancePeriod).
+    const todayPeriod = buildFinancePeriod(state, { from: today, to: today, label: 'Hoy' });
+    const weekPeriod = buildFinancePeriod(state, { from: weekStartKey, to: today, label: 'Esta semana' });
+    const monthPeriod = buildFinancePeriod(state, { ...monthBounds, label: 'Este mes' });
 
-    const sumTips = (entries) => entries.reduce((sum, entry) => (
-        sum + getHistoricalTipMain(entry, state.config)
-    ), 0);
-
-    const sumServiceCosts = (entries) => entries.reduce((sum, entry) => (
-        sum + toNumber(entry.unitCostMain)
-    ), 0);
-
-    const isMaterialPurchase = (entry) => normalizeFinanceText(entry.category).includes('material');
-
-    const sumExpenseImpact = (entries, periodType) => entries.reduce((sum, entry) => (
-        sum + getExpenseImpact(entry, state.config, periodType, now)
-    ), 0);
-
-    const buildPeriod = (label, incomeEntries, expenseEntries, cashExpenseEntries, periodType) => {
-        const incomeTotal = sumIncome(incomeEntries);
-        const tipTotal = sumTips(incomeEntries);
-        const serviceCostTotal = sumServiceCosts(incomeEntries);
-        const operatingExpenseEntries = expenseEntries.filter((entry) => !isMaterialPurchase(entry));
-        const expenseTotal = sumExpenseImpact(operatingExpenseEntries, periodType);
-        const cashExpenseTotal = cashExpenseEntries.reduce((sum, entry) => (
-            sum + getHistoricalAmountMain(entry, state.config)
-        ), 0);
-        const profit = incomeTotal - serviceCostTotal - expenseTotal;
-        const cashFlow = incomeTotal - cashExpenseTotal;
-        const margin = incomeTotal > 0 ? (profit / incomeTotal) * 100 : 0;
-        const missingCostCount = incomeEntries.filter((entry) => !entry.costSheetId).length;
-
-        return {
-            label,
-            periodType,
-            incomeEntries,
-            expenseEntries,
-            incomeTotal,
-            tipTotal,
-            serviceCostTotal,
-            expenseTotal,
-            cashExpenseTotal,
-            cashFlow,
-            profit,
-            margin,
-            missingCostCount
-        };
-    };
-
-    const todayPeriod = buildPeriod(
-        'Hoy',
-        state.incomeEntries.filter(isToday),
-        state.expenseEntries.filter((entry) => isToday(entry) || normalizeExpenseType(entry.type) === 'herramienta'),
-        state.expenseEntries.filter(isToday),
-        'day'
-    );
-    const weekPeriod = buildPeriod(
-        'Esta semana',
-        state.incomeEntries.filter(isThisWeek),
-        state.expenseEntries.filter((entry) => isThisWeek(entry) || normalizeExpenseType(entry.type) === 'herramienta'),
-        state.expenseEntries.filter(isThisWeek),
-        'week'
-    );
-    const monthPeriod = buildPeriod(
-        'Este mes',
-        state.incomeEntries.filter(isThisMonth),
-        state.expenseEntries.filter((entry) => isThisMonth(entry) || normalizeExpenseType(entry.type) === 'herramienta'),
-        state.expenseEntries.filter(isThisMonth),
-        'month'
-    );
-
-    const expenseBreakdown = monthPeriod.expenseEntries.reduce((acc, entry) => {
-        const type = normalizeExpenseType(entry.type);
-        const impact = getExpenseImpact(entry, state.config, 'month', now);
-        acc[type] = (acc[type] || 0) + impact;
+    const expenseBreakdown = monthPeriod.expenseRows.reduce((acc, row) => {
+        acc[row.type] = (acc[row.type] || 0) + row.impact;
         return acc;
     }, {});
 
-    const serviceStats = monthPeriod.incomeEntries.reduce((acc, entry) => {
-        const service = state.services.find((item) => String(item.id) === String(entry.serviceId));
-        const serviceName = service ? service.name : 'Ingreso sin servicio';
-        const amount = getHistoricalAmountMain(entry, state.config);
-        const profit = toNumber(entry.profitMain) || (amount - toNumber(entry.unitCostMain));
-        const current = acc[serviceName] || { name: serviceName, amount: 0, profit: 0, count: 0 };
-        current.amount += amount;
-        current.profit += profit;
-        current.count += 1;
-        acc[serviceName] = current;
-        return acc;
-    }, {});
-    const sortedServices = Object.values(serviceStats).sort((a, b) => b.profit - a.profit);
+    const sortedServices = buildServiceStats(monthPeriod, state)
+        .map((row) => ({ ...row, profit: row.contribution }));
     const topService = sortedServices[0];
     const lowService = sortedServices.length > 1 ? sortedServices[sortedServices.length - 1] : null;
     const expensePressure = monthPeriod.incomeTotal > 0 ? (monthPeriod.expenseTotal / monthPeriod.incomeTotal) * 100 : 0;
@@ -150,14 +66,14 @@ function Dashboard({ onNavigate }) {
     };
 
     const diagnosis = getDiagnosis();
-    const hasRservasRomaExpenseThisMonth = monthPeriod.expenseEntries.some((entry) => (
-        normalizeFinanceText(entry.category) === normalizeFinanceText('RservasRoma')
+    const hasRservasRomaExpenseThisMonth = monthPeriod.expenseRows.some((row) => (
+        normalizeFinanceText(row.entry.category) === normalizeFinanceText('RservasRoma')
     ));
     const recommendations = [
         state.costSheets.length === 0 ? 'Calcula cuánto te deja cada servicio para conocer tu ganancia.' : '',
         !hasRservasRomaExpenseThisMonth ? 'Anota este mes lo que pagas a RservasRoma como gasto fijo. Escribe el monto real de tu plan, no lo copies de otro negocio.' : '',
         expensePressure > 35 ? 'Los gastos del mes están altos frente a los ingresos. Revisa gastos fijos, cotidianos y herramientas.' : '',
-        topService ? `${topService.name} es tu servicio más rentable del mes: dejó aproximadamente ${formatMoney(topService.profit, mainCurrency)} en ${topService.count} cita(s).` : '',
+        topService ? `${topService.name} es tu servicio más rentable del mes: dejó aproximadamente ${formatMoney(topService.profit, mainCurrency)} en ${topService.count} cita(s), después de materiales.` : '',
         lowService ? `${lowService.name} es el servicio que menos ganancia dejó este mes.` : '',
         assetCount > 0 ? `Tienes ${assetCount} herramienta(s) registradas con depreciación, así la ganancia se mide más realista.` : '',
         monthPeriod.margin < desiredMargin && monthPeriod.incomeTotal > 0 ? `Ahora te queda ${monthPeriod.margin.toFixed(1)}% y tu meta es ${desiredMargin}%.` : '',
@@ -179,7 +95,7 @@ function Dashboard({ onNavigate }) {
                 type: 'income',
                 title: service ? service.name : 'Ingreso',
                 detail: entry.client || entry.paymentMethod,
-                amount: getIncomeCollectedMain(entry, state.config),
+                amount: getHistoricalAmountMain(entry, state.config),
                 currency: mainCurrency,
                 tip: getHistoricalTipMain(entry, state.config)
             };
@@ -218,18 +134,18 @@ function Dashboard({ onNavigate }) {
                     <span>Dinero que entró</span>
                     <strong>{formatMoney(period.incomeTotal, mainCurrency)}</strong>
                 </div>
-                {period.tipTotal > 0 && (
-                    <div className="flex justify-between text-pink-600">
-                        <span>Incluye propinas</span>
-                        <strong>{formatMoney(period.tipTotal, mainCurrency)}</strong>
+                {period.estimatedCount > 0 && (
+                    <div className="flex justify-between text-amber-700">
+                        <span>De eso, estimado</span>
+                        <strong>{formatMoney(period.estimatedIncomeTotal, mainCurrency)}</strong>
                     </div>
                 )}
                 <div className="flex justify-between">
-                    <span>Costos de servicios</span>
+                    <span>Materiales de los servicios</span>
                     <strong>{formatMoney(period.serviceCostTotal, mainCurrency)}</strong>
                 </div>
                 <div className="flex justify-between">
-                    <span>Otros gastos</span>
+                    <span>Gastos del negocio</span>
                     <strong>{formatMoney(period.expenseTotal, mainCurrency)}</strong>
                 </div>
                 <div className="flex justify-between border-t border-gray-100 pt-1 mt-1">
@@ -240,6 +156,12 @@ function Dashboard({ onNavigate }) {
                     <span>Ganancia en %</span>
                     <strong>{period.margin.toFixed(1)}%</strong>
                 </div>
+                {period.tipTotal > 0 && (
+                    <div className="flex justify-between text-pink-600">
+                        <span>Propinas (aparte, de quien atendió)</span>
+                        <strong>{formatMoney(period.tipTotal, mainCurrency)}</strong>
+                    </div>
+                )}
             </div>
         </div>
     );
@@ -330,7 +252,7 @@ function Dashboard({ onNavigate }) {
                     </div>
                     <p className="text-white/80 text-sm font-medium mb-1">Entró hoy</p>
                     <h3 className="text-2xl font-bold">{formatMoney(todayPeriod.incomeTotal, mainCurrency)}</h3>
-                    {todayPeriod.tipTotal > 0 && <p className="text-xs text-white/80 mt-2">Incluye {formatMoney(todayPeriod.tipTotal, mainCurrency)} en propinas</p>}
+                    {todayPeriod.tipTotal > 0 && <p className="text-xs text-white/80 mt-2">Más {formatMoney(todayPeriod.tipTotal, mainCurrency)} en propinas, aparte</p>}
                 </div>
 
                 <div className="metric-card metric-card--expense">
@@ -367,12 +289,19 @@ function Dashboard({ onNavigate }) {
                         Falta calcular el costo de {todayPeriod.missingCostCount} cobro(s); la ganancia puede ser menor.
                     </p>
                 )}
-                {todayPeriod.incomeTotal <= 0 && todayPeriod.expenseTotal > 0 && (
+                {todayPeriod.estimatedCount > 0 && (
+                    <p className="text-xs text-amber-200 mt-3">
+                        {formatMoney(todayPeriod.estimatedIncomeTotal, mainCurrency)} es estimado: {todayPeriod.estimatedCount} cita(s) completada(s) sin cobro anotado en la agenda. Se cuenta el precio de lista.
+                    </p>
+                )}
+                {todayPeriod.expenseTotal > 0 && (
                     <p className="text-xs text-gray-300 mt-3">
-                        Este valor incluye la parte diaria de equipos que duran varios meses.
+                        Ya resta la parte de hoy de tus pagos mensuales y equipos.
                     </p>
                 )}
             </div>
+
+            <FijosDelMesCard />
 
             <details className="simple-details">
                 <summary>Ver semana, mes y consejos</summary>

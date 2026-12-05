@@ -19,8 +19,8 @@ const EXPENSE_TYPES = [
 ];
 
 const EXPENSE_CATEGORIES = {
-    fijo: ['Renta', 'Corriente', 'Salario', 'Internet', 'Teléfono', 'Contabilidad', 'RservasRoma', 'Otro fijo'],
-    cotidiano: ['Materiales de uso rápido', 'Café y galletas', 'Transporte', 'Comida', 'Publicidad', 'Comisión', 'Otro cotidiano'],
+    fijo: ['Renta', 'Corriente', 'Salario', 'Internet', 'Teléfono', 'Impuestos ONAT', 'Contabilidad', 'RservasRoma', 'Otro fijo'],
+    cotidiano: ['Materiales de uso rápido', 'Combustible de la planta', 'Café y galletas', 'Transporte', 'Comida', 'Publicidad', 'Comisión', 'Otro cotidiano'],
     herramienta: ['Lámparas', 'Alicates', 'Limas', 'Muebles', 'Equipos', 'Herramientas', 'Otro equipo']
 };
 
@@ -422,6 +422,290 @@ function calculateCostSheet(service, materialUsages, extraExpenses, materials, c
     };
 }
 
+// ---------------------------------------------------------------------------
+// RESUMEN DE UN PERIODO (panel: hoy, semana, mes; reporte: un mes)
+//
+// Una sola formula para todas las pantallas. Antes el panel y el reporte
+// tenian cada uno la suya, y las dos contaban mal (revision del 04-12-2026):
+// - Los pagos mensuales se restaban DOS veces: dentro del costo de la ficha
+//   (que viene con "repartir pagos mensuales" marcado) y otra vez enteros.
+// - Las compras de material no se restaban nunca, suponiendo que la ficha ya
+//   las cubria. Medido el 05-12-2026: el 56 % de los cobros no tiene ficha.
+// - La renta del mes caia entera el dia en que se anotaba.
+// - La propina contaba como ganancia del salon.
+//
+// Reglas de ahora:
+// - Entro: el precio de los servicios. La propina va aparte: es de quien
+//   atendio.
+// - Costo de los servicios: solo materiales y extras de la ficha. La parte de
+//   pagos mensuales y el valor de tu hora sirven para calcular el PRECIO en la
+//   ficha, pero aqui no se restan: los pagos mensuales ya se restan una vez.
+// - Pago mensual: se reparte entre los dias de su mes.
+// - Equipo: su parte del mes, repartida entre los dias, mientras dure.
+// - Compra de material: cuenta en la parte de lo cobrado que no tiene ficha.
+// - Cita completada sin cobro anotado: cuenta su precio de lista, marcada
+//   como estimada. Medido el 05-12-2026: 99 salones completan citas y solo 52
+//   anotan el cobro; quitarlas dejaria a la mitad de los salones en cero.
+// ---------------------------------------------------------------------------
+
+function padDatePart(value) {
+    return String(value).padStart(2, '0');
+}
+
+function dateToKey(date) {
+    return `${date.getFullYear()}-${padDatePart(date.getMonth() + 1)}-${padDatePart(date.getDate())}`;
+}
+
+function keyToDate(key) {
+    const [year, month, day] = String(key || '').slice(0, 10).split('-').map(Number);
+    if (!year || !month || !day) return null;
+    return new Date(year, month - 1, day);
+}
+
+function addDaysToKey(key, days) {
+    const date = keyToDate(key);
+    date.setDate(date.getDate() + days);
+    return dateToKey(date);
+}
+
+function getDaysInMonthOfKey(key) {
+    const [year, month] = String(key).split('-').map(Number);
+    return new Date(year, month, 0).getDate();
+}
+
+function getMonthBounds(key) {
+    const month = String(key).slice(0, 7);
+    return { from: `${month}-01`, to: `${month}-${padDatePart(getDaysInMonthOfKey(`${month}-01`))}` };
+}
+
+function getPreviousMonthKey(key) {
+    const date = keyToDate(`${String(key).slice(0, 7)}-01`);
+    date.setMonth(date.getMonth() - 1);
+    return dateToKey(date).slice(0, 7);
+}
+
+function isMaterialPurchase(entry) {
+    return normalizeFinanceText(entry?.category).includes('material');
+}
+
+// Cita completada en la agenda sin cobro anotado: se usa su precio de lista.
+function isEstimatedIncome(entry) {
+    return entry?.paymentMethod === 'Reserva completada';
+}
+
+// El cobro guarda el costo COMPLETO de su ficha (lo calcula tambien el
+// servidor). Aqui se queda solo la parte directa (materiales y extras) segun
+// las cuentas de ESA ficha. Sin ficha conocida, o ficha vieja sin desglose, se
+// usa el costo guardado tal cual.
+function getIncomeServiceCostMain(entry, sheetsById = new Map()) {
+    const unitCost = toNumber(entry?.unitCostMain);
+    if (unitCost <= 0) return 0;
+    const totals = sheetsById.get(String(entry?.costSheetId || ''))?.totals;
+    const total = toNumber(totals?.totalCostMain);
+    if (!totals || total <= 0) return unitCost;
+    if (totals.materialCostMain === undefined && totals.extraCostMain === undefined) return unitCost;
+    const direct = toNumber(totals.materialCostMain) + toNumber(totals.extraCostMain);
+    return unitCost * Math.min(direct / total, 1);
+}
+
+// Lo que un pago mensual o un equipo le toca a UN dia.
+function getExpenseShareForDay(entry, dayKey, config) {
+    const type = normalizeExpenseType(entry?.type);
+    const entryKey = String(entry?.date || '').slice(0, 10);
+    if (!keyToDate(entryKey)) return 0;
+    const daysInMonth = getDaysInMonthOfKey(dayKey);
+
+    if (type === 'fijo') {
+        if (entryKey.slice(0, 7) !== dayKey.slice(0, 7)) return 0;
+        return getHistoricalAmountMain(entry, config) / daysInMonth;
+    }
+
+    if (type === 'herramienta') {
+        if (entryKey > dayKey) return 0;
+        const elapsedMonths = getMonthsBetween(keyToDate(entryKey), keyToDate(dayKey));
+        if (elapsedMonths >= Math.max(toNumber(entry.usefulLifeMonths), 1)) return 0;
+        return getExpenseMonthlyDepreciation(entry, config) / daysInMonth;
+    }
+
+    return 0;
+}
+
+function sumBy(rows, getValue) {
+    return rows.reduce((sum, row) => sum + getValue(row), 0);
+}
+
+// from y to son fechas 'AAAA-MM-DD', las dos incluidas.
+function buildFinancePeriod(state, { from, to, label = '' } = {}) {
+    const config = state?.config || {};
+    const inPeriod = (entry) => {
+        const key = String(entry?.date || '').slice(0, 10);
+        return key >= from && key <= to;
+    };
+    const amountOf = (entry) => getHistoricalAmountMain(entry, config);
+
+    const incomeEntries = (state?.incomeEntries || []).filter(inPeriod);
+    const sheetsById = new Map((state?.costSheets || []).map((sheet) => [String(sheet.id), sheet]));
+
+    const incomeTotal = sumBy(incomeEntries, amountOf);
+    const tipTotal = sumBy(incomeEntries, (entry) => getHistoricalTipMain(entry, config));
+    const estimatedEntries = incomeEntries.filter(isEstimatedIncome);
+    const estimatedIncomeTotal = sumBy(estimatedEntries, amountOf);
+    const serviceCostTotal = sumBy(incomeEntries, (entry) => getIncomeServiceCostMain(entry, sheetsById));
+    const missingCostCount = incomeEntries.filter((entry) => !entry.costSheetId).length;
+    // ponytail: reparto por importe, no por servicio. Si un dia hace falta mas
+    // precision, el costo de material de los servicios sin ficha se podria
+    // estimar con fichas de servicios parecidos.
+    const noSheetShare = incomeTotal > 0
+        ? sumBy(incomeEntries.filter((entry) => !entry.costSheetId), amountOf) / incomeTotal
+        : 1;
+
+    const dayKeys = [];
+    for (let key = from; key <= to; key = addDaysToKey(key, 1)) dayKeys.push(key);
+
+    const expenseRows = (state?.expenseEntries || []).map((entry) => {
+        const type = normalizeExpenseType(entry.type);
+        let impact = 0;
+        if (isMaterialPurchase(entry)) {
+            impact = inPeriod(entry) ? amountOf(entry) * noSheetShare : 0;
+        } else if (type === 'cotidiano') {
+            impact = inPeriod(entry) ? amountOf(entry) : 0;
+        } else {
+            impact = sumBy(dayKeys, (dayKey) => getExpenseShareForDay(entry, dayKey, config));
+        }
+        return { entry, type, impact, isMaterial: isMaterialPurchase(entry) };
+    }).filter((row) => row.impact > 0);
+
+    const expenseTotal = sumBy(expenseRows, (row) => row.impact);
+    const materialPurchaseTotal = sumBy(expenseRows.filter((row) => row.isMaterial), (row) => row.impact);
+    const cashExpenseEntries = (state?.expenseEntries || []).filter(inPeriod);
+    const cashExpenseTotal = sumBy(cashExpenseEntries, amountOf);
+    const profit = incomeTotal - serviceCostTotal - expenseTotal;
+
+    return {
+        label,
+        from,
+        to,
+        incomeEntries,
+        cashExpenseEntries,
+        expenseRows,
+        incomeTotal,
+        tipTotal,
+        estimatedIncomeTotal,
+        estimatedCount: estimatedEntries.length,
+        serviceCostTotal,
+        expenseTotal,
+        materialPurchaseTotal,
+        noSheetShare,
+        cashExpenseTotal,
+        cashFlow: incomeTotal - cashExpenseTotal,
+        profit,
+        margin: incomeTotal > 0 ? (profit / incomeTotal) * 100 : 0,
+        missingCostCount
+    };
+}
+
+// Lo que deja cada servicio antes de los pagos mensuales: precio menos
+// materiales y extras.
+function buildServiceStats(period, state) {
+    const services = state?.services || [];
+    const sheetsById = new Map((state?.costSheets || []).map((sheet) => [String(sheet.id), sheet]));
+    const rows = period.incomeEntries.reduce((acc, entry) => {
+        const service = services.find((item) => String(item.id) === String(entry.serviceId));
+        const name = service?.name || 'Ingreso sin servicio';
+        const row = acc[name] || { name, count: 0, amount: 0, cost: 0, contribution: 0 };
+        const amount = getHistoricalAmountMain(entry, state?.config || {});
+        const cost = getIncomeServiceCostMain(entry, sheetsById);
+        row.count += 1;
+        row.amount += amount;
+        row.cost += cost;
+        row.contribution += amount - cost;
+        acc[name] = row;
+        return acc;
+    }, {});
+    return Object.values(rows).sort((a, b) => b.contribution - a.contribution);
+}
+
+// Cuantos servicios hace el salon en un mes normal, para repartir los pagos
+// mensuales en la ficha. Antes se usaba "lo que va de mes" tal cual: el dia 1
+// salia 0 y el dia 5, con 20 cobros, la renta entera se repartia entre 20.
+function estimarServiciosDelMes(incomeEntries = [], todayKey = getTodayKey()) {
+    const month = todayKey.slice(0, 7);
+    const previousMonth = getPreviousMonthKey(todayKey);
+    const countIn = (key) => incomeEntries.filter((entry) => String(entry?.date || '').slice(0, 7) === key).length;
+    const previousCount = countIn(previousMonth);
+    const day = Number(todayKey.slice(8, 10)) || 1;
+    const projected = Math.round((countIn(month) / day) * getDaysInMonthOfKey(todayKey));
+    const best = Math.max(previousCount, projected);
+    return best > 0 ? best : 30;
+}
+
+function fixedExpenseKey(entry) {
+    return normalizeFinanceText(entry?.description || entry?.category || '');
+}
+
+// Pagos mensuales y equipos que la ficha puede repartir entre los servicios.
+// Los del mes; si un pago del mes pasado aun no se anoto este mes, se usa el
+// del mes pasado (si no, el dia 1 todo sale en cero).
+function gastosFijosParaRepartir(expenseEntries = [], config = {}, todayKey = getTodayKey()) {
+    const month = todayKey.slice(0, 7);
+    const previousMonth = getPreviousMonthKey(todayKey);
+    const fixed = expenseEntries.filter((entry) => normalizeExpenseType(entry.type) === 'fijo');
+    const current = fixed.filter((entry) => String(entry.date || '').slice(0, 7) === month && String(entry.date) <= todayKey);
+    const currentKeys = new Set(current.map(fixedExpenseKey));
+    const carried = fixed.filter((entry) => (
+        String(entry.date || '').slice(0, 7) === previousMonth && !currentKeys.has(fixedExpenseKey(entry))
+    ));
+    const mainCurrency = config.mainCurrency || 'CUP';
+
+    const fixedRows = [...current, ...carried].map((entry) => ({
+        id: entry.id,
+        label: entry.description || entry.category || 'Gasto fijo',
+        amount: getHistoricalAmountMain(entry, config),
+        currency: mainCurrency,
+        source: String(entry.date || '').slice(0, 7) === month ? 'Gasto fijo mensual' : 'Gasto fijo del mes pasado'
+    }));
+
+    const toolRows = expenseEntries
+        .filter((entry) => normalizeExpenseType(entry.type) === 'herramienta')
+        .map((entry) => ({
+            id: entry.id,
+            label: entry.description || entry.category || 'Equipo',
+            amount: getExpenseImpact(entry, config, 'month', keyToDate(todayKey) || new Date()),
+            currency: mainCurrency,
+            source: 'Herramienta depreciada'
+        }));
+
+    return [...fixedRows, ...toolRows].filter((row) => row.amount > 0);
+}
+
+// Pagos mensuales del mes pasado que todavia no estan anotados este mes. Es
+// lo que el panel ofrece anotar de un toque: medido el 05-12-2026, solo 18
+// salones anotaron algun gasto en el mes.
+function gastosFijosPendientesDelMes(expenseEntries = [], todayKey = getTodayKey()) {
+    const month = todayKey.slice(0, 7);
+    const previousMonth = getPreviousMonthKey(todayKey);
+    const fixed = expenseEntries.filter((entry) => normalizeExpenseType(entry.type) === 'fijo');
+    const currentKeys = new Set(
+        fixed.filter((entry) => String(entry.date || '').slice(0, 7) === month).map(fixedExpenseKey)
+    );
+    const pending = new Map();
+    fixed
+        .filter((entry) => String(entry.date || '').slice(0, 7) === previousMonth)
+        .sort((a, b) => String(a.date).localeCompare(String(b.date)))
+        .forEach((entry) => {
+            const key = fixedExpenseKey(entry);
+            if (!key || currentKeys.has(key)) return;
+            pending.set(key, {
+                key,
+                description: entry.description || '',
+                category: entry.category || 'Otro fijo',
+                amount: toNumber(entry.amount),
+                currency: entry.currency || 'CUP'
+            });
+        });
+    return [...pending.values()];
+}
+
 function isDateInMonth(dateKey, referenceDate = new Date()) {
     if (!dateKey) return false;
     const entryDate = new Date(`${dateKey}T00:00:00`);
@@ -496,10 +780,12 @@ function planificarRecalculoDeCobros(state, opciones = {}) {
         const cambiaCosto = toNumber(recalculado.unitCostMain) !== toNumber(entry.unitCostMain);
         if (!cambiaFicha && !cambiaCosto) return pendientes;
 
-        // Nunca al reves: si el cobro ya tiene un costo calculado y el
-        // recalculo lo dejaria en cero (por ejemplo si borraron la ficha), se
-        // deja como esta. Quitar un dato bueno es peor que no anadir uno.
-        if (toNumber(entry.unitCostMain) > 0 && toNumber(recalculado.unitCostMain) === 0) return pendientes;
+        // Solo cobros SIN costo, como dice la pantalla. Un cobro que ya tenia
+        // costo es la foto de ese dia: ponerle el costo de una ficha nueva
+        // seria llevar precios de hoy a meses pasados (revision 04-12-2026).
+        // Esto tambien cubre el caso de una ficha borrada: nunca se quita un
+        // costo que ya estaba calculado.
+        if (toNumber(entry.unitCostMain) > 0) return pendientes;
 
         pendientes.push(recalculado);
         return pendientes;
@@ -789,6 +1075,16 @@ if (typeof module !== 'undefined' && module.exports) {
         getMaterialCostPerUse,
         getMaterialCostPerUseMain,
         calculateCostSheet,
+        getMonthBounds,
+        addDaysToKey,
+        isMaterialPurchase,
+        isEstimatedIncome,
+        getIncomeServiceCostMain,
+        buildFinancePeriod,
+        buildServiceStats,
+        estimarServiciosDelMes,
+        gastosFijosParaRepartir,
+        gastosFijosPendientesDelMes,
         isDateInMonth,
         planificarRecalculoDeCobros,
         serviciosQueQuedan,

@@ -1,3 +1,110 @@
+// Pagos mensuales del mes pasado que faltan este mes, para anotarlos de un
+// toque. Medido el 05-12-2026: solo 18 salones anotaron algun gasto en el mes,
+// y sin gastos "te quedo" no significa nada.
+function FijosDelMesCard() {
+    const { state, actions } = useFinanceApp();
+    const today = getTodayKey();
+    const month = today.slice(0, 7);
+    const hideKey = `roma_finanzas_fijos_omitidos_${state.business?.id || ''}_${month}`;
+    const [hidden, setHidden] = React.useState(() => {
+        try { return window.localStorage.getItem(hideKey) === '1'; } catch (error) { return false; }
+    });
+    const [amounts, setAmounts] = React.useState({});
+    const [saving, setSaving] = React.useState(false);
+    const [savedCount, setSavedCount] = React.useState(0);
+    const pending = React.useMemo(() => (
+        gastosFijosPendientesDelMes(state.expenseEntries || [], today)
+    ), [state.expenseEntries, today]);
+
+    if (savedCount > 0 && pending.length === 0) {
+        return (
+            <div className="bg-green-50 border border-green-100 text-green-700 rounded-2xl p-4 text-sm font-semibold">
+                Listo: {savedCount} pago(s) del mes anotado(s).
+            </div>
+        );
+    }
+    if (hidden || pending.length === 0) return null;
+
+    const monthName = new Date(`${month}-01T12:00:00`).toLocaleDateString('es-CU', { month: 'long' });
+    const amountOf = (item) => (amounts[item.key] !== undefined ? amounts[item.key] : item.amount);
+
+    const hide = () => {
+        try { window.localStorage.setItem(hideKey, '1'); } catch (error) { /* sin almacenamiento: se oculta hasta recargar */ }
+        setHidden(true);
+    };
+
+    const saveAll = async () => {
+        if (saving) return;
+        setSaving(true);
+        let count = 0;
+        try {
+            for (const item of pending) {
+                const amount = toNumber(amountOf(item));
+                if (amount <= 0) continue;
+                await actions.addExpense({
+                    date: `${month}-01`,
+                    type: 'fijo',
+                    category: item.category,
+                    description: item.description,
+                    amount,
+                    currency: item.currency,
+                    usefulLifeMonths: null,
+                    depreciationNote: ''
+                });
+                count += 1;
+            }
+        } finally {
+            setSaving(false);
+            setSavedCount(count);
+        }
+    };
+
+    return (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 space-y-3">
+            <div>
+                <p className="text-xs font-black uppercase tracking-wide text-amber-700">Pagos de {monthName}</p>
+                <p className="font-bold text-amber-950 mt-1">¿Ya pagaste lo de todos los meses?</p>
+                <p className="text-sm text-amber-800 mt-1">El mes pasado anotaste estos pagos. Cambia el monto si este mes fue distinto.</p>
+            </div>
+            <div className="space-y-2">
+                {pending.map((item) => (
+                    <label key={item.key} className="flex items-center gap-3 bg-white rounded-xl p-3 border border-amber-100">
+                        <span className="flex-1 min-w-0">
+                            <span className="block font-bold text-gray-900 truncate">{item.description || item.category}</span>
+                            <span className="block text-xs text-gray-500">{item.currency}</span>
+                        </span>
+                        <input
+                            type="text"
+                            inputMode="decimal"
+                            aria-label={`Monto de ${item.description || item.category}`}
+                            className="input-field !py-2 !w-28 text-right font-bold"
+                            value={amountOf(item)}
+                            onChange={(event) => setAmounts((current) => ({ ...current, [item.key]: event.target.value }))}
+                        />
+                    </label>
+                ))}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+                <button type="button" onClick={hide} className="btn-secondary">Ahora no</button>
+                <button type="button" onClick={saveAll} disabled={saving} className="btn-primary">
+                    {saving ? 'Anotando...' : `Anotar ${pending.length === 1 ? 'el pago' : `los ${pending.length}`}`}
+                </button>
+            </div>
+        </div>
+    );
+}
+
+// Atajos para lo que mas se anota. Cada uno deja el tipo y la categoria
+// puestos: solo falta escribir cuanto.
+const GASTOS_RAPIDOS = [
+    { label: 'Material', type: 'cotidiano', category: 'Materiales de uso rápido' },
+    { label: 'Combustible planta', type: 'cotidiano', category: 'Combustible de la planta' },
+    { label: 'Transporte', type: 'cotidiano', category: 'Transporte' },
+    { label: 'Corriente', type: 'fijo', category: 'Corriente' },
+    { label: 'Renta', type: 'fijo', category: 'Renta' },
+    { label: 'Impuestos ONAT', type: 'fijo', category: 'Impuestos ONAT' }
+];
+
 function Expenses() {
     const { state, actions } = useFinanceApp();
     const [form, setForm] = React.useState({
@@ -22,6 +129,11 @@ function Expenses() {
 
     const updateField = (field, value) => {
         setForm((current) => ({ ...current, [field]: value }));
+    };
+
+    const pickQuick = (quick) => {
+        setForm((current) => ({ ...current, type: quick.type, category: quick.category }));
+        window.setTimeout(() => document.getElementById('expense-amount')?.focus(), 0);
     };
 
     const selectType = (type) => {
@@ -94,7 +206,31 @@ function Expenses() {
                 </div>
             </div>
 
+            <div className="mb-6">
+                <FijosDelMesCard />
+            </div>
+
             <form className="space-y-5" onSubmit={submitExpense}>
+                <div>
+                    <label className="label">Lo más común</label>
+                    <div className="flex flex-wrap gap-2">
+                        {GASTOS_RAPIDOS.map((quick) => {
+                            const active = form.type === quick.type && form.category === quick.category;
+                            return (
+                                <button
+                                    key={quick.label}
+                                    type="button"
+                                    onClick={() => pickQuick(quick)}
+                                    aria-pressed={active}
+                                    className={`px-3 py-2 rounded-full border text-sm font-bold ${active ? 'border-[var(--primary)] bg-[var(--primary-light)] text-gray-900' : 'border-gray-200 bg-white text-gray-700'}`}
+                                >
+                                    {quick.label}
+                                </button>
+                            );
+                        })}
+                    </div>
+                </div>
+
                 <div>
                     <label className="label">Fecha</label>
                     <input type="date" className="input-field" value={form.date} onChange={(event) => updateField('date', event.target.value)} max={getTodayKey()} required />
@@ -143,7 +279,8 @@ function Expenses() {
                     <div>
                         <label className="label">Monto pagado</label>
                         <input type="text"
-                                inputMode="decimal" className="input-field font-bold text-lg" placeholder="0.00" value={form.amount} onChange={(event) => updateField('amount', event.target.value)} />
+                                id="expense-amount"
+                                inputMode="decimal" className="input-field font-bold text-lg" placeholder="0.00" value={form.amount || ''} onChange={(event) => updateField('amount', event.target.value)} />
                     </div>
                     <div>
                         <label className="label">Moneda</label>

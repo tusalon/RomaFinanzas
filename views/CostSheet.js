@@ -12,8 +12,6 @@ function CostSheet({ onBack }) {
     const activeServices = state.services.filter((service) => service.active);
     const activeServiceSignature = activeServices.map((service) => String(service.id)).join('|');
     const mainCurrency = state.config.mainCurrency;
-    const now = new Date();
-    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
     const [selectedServiceId, setSelectedServiceId] = React.useState(activeServices[0] ? activeServices[0].id : '');
     const [salePrice, setSalePrice] = React.useState(activeServices[0] ? activeServices[0].price : 0);
     const [saleCurrency, setSaleCurrency] = React.useState(activeServices[0] ? activeServices[0].currency : mainCurrency);
@@ -54,32 +52,16 @@ function CostSheet({ onBack }) {
         }
     }, [selectedServiceId, activeServiceSignature]);
 
-    const monthIncomeCount = (state.incomeEntries || []).filter((entry) => {
-        const entryDate = new Date(`${entry.date || getTodayKey()}T00:00:00`);
-        return entryDate >= monthStart;
-    }).length;
+    // Servicios de un mes normal y pagos mensuales a repartir: no dependen del
+    // dia en que se hace la ficha (antes el dia 1 todo salia en cero y el dia
+    // 5 la renta se repartia solo entre los cobros de 5 dias).
+    const monthIncomeCount = React.useMemo(() => (
+        estimarServiciosDelMes(state.incomeEntries || [], getTodayKey())
+    ), [state.incomeEntries]);
 
-    const fixedCostOptions = React.useMemo(() => {
-        const registeredCosts = (state.expenseEntries || [])
-            .filter((entry) => ['fijo', 'herramienta'].includes(normalizeExpenseType(entry.type)))
-            .filter((entry) => {
-                if (normalizeExpenseType(entry.type) === 'herramienta') return true;
-                const entryDate = new Date(`${entry.date || getTodayKey()}T00:00:00`);
-                return entryDate >= monthStart && entryDate <= now;
-            })
-            .map((entry) => {
-                const monthlyAmount = getExpenseImpact(entry, state.config, 'month', now);
-                return {
-                    id: entry.id,
-                    label: entry.description || entry.category || 'Gasto fijo',
-                    amount: monthlyAmount,
-                    currency: mainCurrency,
-                    source: normalizeExpenseType(entry.type) === 'herramienta' ? 'Herramienta depreciada' : 'Gasto fijo mensual'
-                };
-            })
-            .filter((entry) => entry.amount > 0);
-        return registeredCosts;
-    }, [state.expenseEntries, state.config, mainCurrency]);
+    const fixedCostOptions = React.useMemo(() => (
+        gastosFijosParaRepartir(state.expenseEntries || [], state.config, getTodayKey())
+    ), [state.expenseEntries, state.config]);
 
     const selectedFixedRows = fixedCostOptions.filter((item) => selectedFixedCosts.includes(item.id));
     const fixedCostSignature = fixedCostOptions.map((item) => String(item.id)).join('|');
@@ -681,6 +663,9 @@ function CostSheet({ onBack }) {
                                 <p className="text-sm text-blue-800 mt-1">
                                     Reparte gastos como RservasRoma, renta, salario, corriente o herramientas entre los servicios del mes.
                                 </p>
+                                <p className="text-xs text-blue-700 mt-1">
+                                    Sirve para calcular el precio. En tu resumen del día y del mes, los pagos mensuales se restan una sola vez.
+                                </p>
                             </div>
                         </div>
 
@@ -711,7 +696,8 @@ function CostSheet({ onBack }) {
                                 inputMode="decimal"
                                         min="1"
                                         className="input-field !py-2 bg-white font-bold"
-                                        value={monthlyServiceCount}
+                                        value={monthlyServiceCount || ''}
+                                        placeholder={String(monthIncomeCount)}
                                         onChange={(event) => setMonthlyServiceCount(event.target.value)}
                                     />
                                     <p className="text-xs text-blue-700">Gasto mensual seleccionado: {formatMoney(monthlyBusinessLoad, mainCurrency)}</p>

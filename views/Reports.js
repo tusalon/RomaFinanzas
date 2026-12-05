@@ -9,52 +9,26 @@ function Reports({ onBack }) {
         month: 'long',
         year: 'numeric'
     });
-    const monthEnd = new Date(`${selectedMonth}-01T12:00:00`);
-    monthEnd.setMonth(monthEnd.getMonth() + 1, 0);
+    // La misma formula que el panel (utils/finance.js, buildFinancePeriod).
+    const period = buildFinancePeriod(state, getMonthBounds(`${selectedMonth}-01`));
+    const {
+        incomeTotal,
+        tipTotal,
+        estimatedIncomeTotal,
+        estimatedCount,
+        serviceCostTotal,
+        expenseTotal: operatingExpenseTotal,
+        materialPurchaseTotal,
+        cashFlow,
+        profit,
+        margin,
+        missingCostCount
+    } = period;
+    const serviceStats = buildServiceStats(period, state);
 
-    const isSelectedMonth = (entry) => String(entry.date || '').slice(0, 7) === selectedMonth;
-    const incomeEntries = (state.incomeEntries || []).filter(isSelectedMonth);
-    const cashExpenses = (state.expenseEntries || []).filter(isSelectedMonth);
-    const isMaterialPurchase = (entry) => normalizeFinanceText(entry.category).includes('material');
-    const operatingExpenses = (state.expenseEntries || []).filter((entry) => {
-        if (isMaterialPurchase(entry)) return false;
-        if (normalizeExpenseType(entry.type) === 'herramienta') {
-            return getExpenseImpact(entry, state.config, 'month', monthEnd) > 0;
-        }
-        return isSelectedMonth(entry);
-    });
-
-    const serviceIncomeTotal = incomeEntries.reduce((sum, entry) => sum + getHistoricalAmountMain(entry, state.config), 0);
-    const tipTotal = incomeEntries.reduce((sum, entry) => sum + getHistoricalTipMain(entry, state.config), 0);
-    const incomeTotal = serviceIncomeTotal + tipTotal;
-    const serviceCostTotal = incomeEntries.reduce((sum, entry) => sum + toNumber(entry.unitCostMain), 0);
-    const operatingExpenseTotal = operatingExpenses.reduce((sum, entry) => (
-        sum + getExpenseImpact(entry, state.config, 'month', monthEnd)
-    ), 0);
-    const cashExpenseTotal = cashExpenses.reduce((sum, entry) => sum + getHistoricalAmountMain(entry, state.config), 0);
-    const profit = incomeTotal - serviceCostTotal - operatingExpenseTotal;
-    const cashFlow = incomeTotal - cashExpenseTotal;
-    const margin = incomeTotal > 0 ? (profit / incomeTotal) * 100 : 0;
-    const missingCostCount = incomeEntries.filter((entry) => !entry.costSheetId).length;
-
-    const serviceStats = Object.values(incomeEntries.reduce((acc, entry) => {
-        const service = (state.services || []).find((item) => String(item.id) === String(entry.serviceId));
-        const name = service?.name || 'Ingreso sin servicio';
-        const amount = getHistoricalAmountMain(entry, state.config);
-        const contribution = amount - toNumber(entry.unitCostMain);
-        const row = acc[name] || { name, count: 0, amount: 0, cost: 0, contribution: 0 };
-        row.count += 1;
-        row.amount += amount;
-        row.cost += toNumber(entry.unitCostMain);
-        row.contribution += contribution;
-        acc[name] = row;
-        return acc;
-    }, {})).sort((a, b) => b.contribution - a.contribution);
-
-    const expenseStats = Object.values(operatingExpenses.reduce((acc, entry) => {
-        const name = entry.category || 'Otro';
-        const amount = getExpenseImpact(entry, state.config, 'month', monthEnd);
-        acc[name] = { name, amount: (acc[name]?.amount || 0) + amount };
+    const expenseStats = Object.values(period.expenseRows.reduce((acc, row) => {
+        const name = row.entry.category || 'Otro';
+        acc[name] = { name, amount: (acc[name]?.amount || 0) + row.impact };
         return acc;
     }, {})).sort((a, b) => b.amount - a.amount);
     const maxExpense = Math.max(...expenseStats.map((entry) => entry.amount), 1);
@@ -64,16 +38,17 @@ function Reports({ onBack }) {
         const rows = [
             ['Reporte Roma Finanzas', monthLabel],
             ['Moneda principal', mainCurrency],
-            ['Ingresos', incomeTotal.toFixed(2)],
-            ['Servicios cobrados', serviceIncomeTotal.toFixed(2)],
-            ['Propinas', tipTotal.toFixed(2)],
-            ['Costo de servicios', serviceCostTotal.toFixed(2)],
+            ['Servicios cobrados', incomeTotal.toFixed(2)],
+            ['De eso, estimado (citas sin cobro anotado)', estimatedIncomeTotal.toFixed(2)],
+            ['Materiales de los servicios (fichas)', serviceCostTotal.toFixed(2)],
             ['Gastos del negocio', operatingExpenseTotal.toFixed(2)],
+            ['De eso, compras de material sin ficha', materialPurchaseTotal.toFixed(2)],
             ['Ganancia estimada', profit.toFixed(2)],
             ['Margen', `${margin.toFixed(2)}%`],
             ['Flujo de caja', cashFlow.toFixed(2)],
+            ['Propinas (aparte, de quien atendió)', tipTotal.toFixed(2)],
             [],
-            ['Servicio', 'Veces', 'Ingresos', 'Costo', 'Deja antes de gastos'],
+            ['Servicio', 'Veces', 'Ingresos', 'Materiales', 'Deja antes de gastos del negocio'],
             ...serviceStats.map((row) => [row.name, row.count, row.amount.toFixed(2), row.cost.toFixed(2), row.contribution.toFixed(2)]),
             [],
             ['Categoría de gasto', 'Impacto del mes'],
@@ -112,7 +87,8 @@ function Reports({ onBack }) {
                 <div className="card p-4">
                     <p className="text-xs text-gray-500">Entró este mes</p>
                     <p className="text-lg font-black text-gray-900 mt-1">{formatMoney(incomeTotal, mainCurrency)}</p>
-                    {tipTotal > 0 && <p className="text-xs font-bold text-pink-600 mt-1">{formatMoney(tipTotal, mainCurrency)} en propinas</p>}
+                    {tipTotal > 0 && <p className="text-xs font-bold text-pink-600 mt-1">Más {formatMoney(tipTotal, mainCurrency)} en propinas, aparte</p>}
+                    {estimatedCount > 0 && <p className="text-xs font-bold text-amber-700 mt-1">{formatMoney(estimatedIncomeTotal, mainCurrency)} estimado</p>}
                 </div>
                 <div className={`card p-4 ${profit >= 0 ? 'bg-green-50' : 'bg-red-50'}`}>
                     <p className="text-xs text-gray-500">Te quedó estimado</p>
@@ -131,12 +107,13 @@ function Reports({ onBack }) {
             <details className="simple-details">
                 <summary>Ver cómo se calculó</summary>
                 <div className="space-y-3 pt-4">
-                    <div className="flex justify-between text-sm"><span className="text-gray-500">Servicios cobrados</span><strong>{formatMoney(serviceIncomeTotal, mainCurrency)}</strong></div>
-                    <div className="flex justify-between text-sm"><span className="text-gray-500">Propinas</span><strong>{formatMoney(tipTotal, mainCurrency)}</strong></div>
-                    <div className="flex justify-between text-sm"><span className="text-gray-500">Productos usados</span><strong>- {formatMoney(serviceCostTotal, mainCurrency)}</strong></div>
-                    <div className="flex justify-between text-sm"><span className="text-gray-500">Otros gastos</span><strong>- {formatMoney(operatingExpenseTotal, mainCurrency)}</strong></div>
+                    <div className="flex justify-between text-sm"><span className="text-gray-500">Servicios cobrados</span><strong>{formatMoney(incomeTotal, mainCurrency)}</strong></div>
+                    {estimatedCount > 0 && <div className="flex justify-between text-sm"><span className="text-amber-700">De eso, estimado ({estimatedCount} cita(s) sin cobro anotado)</span><strong>{formatMoney(estimatedIncomeTotal, mainCurrency)}</strong></div>}
+                    <div className="flex justify-between text-sm"><span className="text-gray-500">Productos usados (fichas)</span><strong>- {formatMoney(serviceCostTotal, mainCurrency)}</strong></div>
+                    <div className="flex justify-between text-sm"><span className="text-gray-500">Gastos del negocio</span><strong>- {formatMoney(operatingExpenseTotal, mainCurrency)}</strong></div>
                     <div className="pt-3 border-t border-gray-100 flex justify-between"><span className="font-bold">Te quedó aproximadamente</span><strong>{formatMoney(profit, mainCurrency)}</strong></div>
-                    <p className="text-xs text-gray-500">La compra completa de un producto baja el dinero disponible. En la ganancia solo contamos la parte usada en cada servicio.</p>
+                    {tipTotal > 0 && <div className="flex justify-between text-sm"><span className="text-pink-600">Propinas, aparte (de quien atendió)</span><strong>{formatMoney(tipTotal, mainCurrency)}</strong></div>}
+                    <p className="text-xs text-gray-500">Los pagos mensuales se restan una sola vez. Las compras de material cuentan en la parte de lo cobrado que no tiene ficha; donde hay ficha, cuenta lo que usa cada servicio.</p>
                 </div>
             </details>
 
@@ -158,7 +135,7 @@ function Reports({ onBack }) {
                             <div key={row.name} className="border-b border-gray-100 pb-3 last:border-0 last:pb-0">
                                 <div className="flex justify-between gap-3">
                                     <div><p className="font-bold text-sm text-gray-900">{row.name}</p><p className="text-xs text-gray-500">{row.count} servicio(s)</p></div>
-                                    <div className="text-right"><p className={`font-black text-sm ${row.contribution >= 0 ? 'text-green-700' : 'text-red-700'}`}>{formatMoney(row.contribution, mainCurrency)}</p><p className="text-xs text-gray-500">antes de otros gastos</p></div>
+                                    <div className="text-right"><p className={`font-black text-sm ${row.contribution >= 0 ? 'text-green-700' : 'text-red-700'}`}>{formatMoney(row.contribution, mainCurrency)}</p><p className="text-xs text-gray-500">después de materiales</p></div>
                                 </div>
                             </div>
                         ))}

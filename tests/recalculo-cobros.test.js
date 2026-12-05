@@ -142,3 +142,19 @@ test('casos raros: no revienta y no inventa', () => {
         []
     );
 });
+
+test('no le pone el costo de una ficha nueva a un cobro que ya tenia costo', () => {
+    // La pantalla promete arreglar cobros "sin costo". Un cobro con costo es la
+    // foto de su dia: reescribirlo llevaria precios de hoy al pasado.
+    const conCostoViejo = {
+        ...estadoBase,
+        incomeEntries: [
+            { id: 'viejo', serviceId: 'servicio_corte', date: '2026-09-08', amountMain: 1500, unitCostMain: 450, costSheetId: 'ficha_anterior' }
+        ]
+    };
+    const plan = planificarRecalculoDeCobros(conCostoViejo, {
+        sheet: FICHA,
+        construirSnapshot: construirSnapshotFalso
+    });
+    assert.deepEqual(plan, []);
+});
