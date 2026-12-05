@@ -8,7 +8,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const fuente = fs.readFileSync(path.join(__dirname, '..', 'utils', 'supabase.js'), 'utf8');
+// Sin los retornos de carro de Windows: en una copia con saltos CRLF el corte de abajo no encontraba nada.
+const fuente = fs.readFileSync(path.join(__dirname, '..', 'utils', 'supabase.js'), 'utf8').replace(/\r\n/g, '\n');
 
 function cargar({ rpc, tabla, token = 'token-de-prueba' }) {
     const desde = fuente.indexOf('// Hora del cobro y moneda de cada cita');
