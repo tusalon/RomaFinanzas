@@ -436,6 +436,70 @@ function FinanceProvider({ children }) {
         return Promise.race([intento, espera]).finally(() => clearTimeout(reloj));
     }, [quitarPendientes]);
 
+    // Pone en el servidor la tasa de SU fecha a los cobros y gastos de la lista
+    // (supabase/fase0-servidor-2-tasas.sql) y copia al telefono lo que cambio,
+    // con su version nueva. No se hace con la configuracion sin subir (el
+    // servidor calcularia con los tramos viejos) ni con filas en la cola (su
+    // version cambiaria y la subida chocaria). Devuelve cuantas filas cambiaron,
+    // o null si el servidor aun no tiene la funcion.
+    const fijarTasasEnServidor = React.useCallback(async (cobroIds = [], gastoIds = []) => {
+        const enCola = stateRef.current.pendingSync || [];
+        if (enCola.some((item) => item.type === 'config')) return 0;
+        const pendientes = new Set(enCola.map((item) => `${item.type}:${item.id}`));
+        const cobros = cobroIds.filter((id) => !pendientes.has(`income:${id}`));
+        const gastos = gastoIds.filter((id) => !pendientes.has(`expense:${id}`));
+        if (!cobros.length && !gastos.length) return 0;
+
+        const filasCobros = cobros.length ? await fijarTasasPorFechaEnServidor('income', cobros) : [];
+        if (filasCobros === null) return null;
+        const filasGastos = gastos.length ? await fijarTasasPorFechaEnServidor('expense', gastos) : [];
+        if (filasGastos === null) return null;
+
+        const cobroPorId = new Map(filasCobros.map((fila) => [String(fila.id), fila]));
+        const gastoPorId = new Map(filasGastos.map((fila) => [String(fila.id), fila]));
+        setState((current) => ({
+            ...current,
+            incomeEntries: (current.incomeEntries || []).map((row) => {
+                const fila = cobroPorId.get(String(row.id));
+                if (!fila) return row;
+                return {
+                    ...row,
+                    rateToMain: toNumber(fila.rate_to_main),
+                    amountMain: toNumber(fila.amount_main),
+                    tipRateToMain: toNumber(fila.tip_rate_to_main),
+                    tipAmountMain: toNumber(fila.tip_amount_main),
+                    profitMain: toNumber(fila.profit_main),
+                    margin: toNumber(fila.margin),
+                    version: toNumber(fila.version) || row.version,
+                    updatedAt: fila.updated_at || row.updatedAt
+                };
+            }),
+            expenseEntries: (current.expenseEntries || []).map((row) => {
+                const fila = gastoPorId.get(String(row.id));
+                if (!fila) return row;
+                return {
+                    ...row,
+                    rateToMain: toNumber(fila.rate_to_main),
+                    amountMain: toNumber(fila.amount_main),
+                    version: toNumber(fila.version) || row.version,
+                    updatedAt: fila.updated_at || row.updatedAt
+                };
+            })
+        }));
+        return filasCobros.length + filasGastos.length;
+    }, []);
+
+    // Despues de cargar del servidor: lo que este alli con otra tasa que la de
+    // su fecha se arregla solo (cobros nuevos con fecha pasada, citas de la
+    // agenda, o tramos cambiados en Ajustes). No se espera: la pantalla sigue.
+    const ponerTasasAlDia = React.useCallback((freshState) => {
+        const { cobros, gastos } = idsConTasaPorFechaDesfasada(freshState || {});
+        if (!cobros.length && !gastos.length) return;
+        fijarTasasEnServidor(cobros, gastos).catch((error) => {
+            console.warn('No se pudieron poner al día las tasas por fecha en el servidor:', error);
+        });
+    }, [fijarTasasEnServidor]);
+
     const pushPendingChanges = React.useCallback(async () => {
         const negocioId = activeBusinessIdRef.current;
         if (!negocioId) throw new Error('No hay negocio activo para sincronizar.');
@@ -844,6 +908,7 @@ function FinanceProvider({ children }) {
                     const financeState = await loadRomaFinanceData(business);
                     if (activeBusinessIdRef.current !== business.id) return;
                     setState((current) => unirConServidor(current, financeState));
+                    ponerTasasAlDia(financeState);
                 } catch (error) {
                     console.error('No se pudieron cargar los datos financieros:', error);
                     setState((current) => ({
@@ -1085,6 +1150,7 @@ function FinanceProvider({ children }) {
                 const business = stateRef.current.business;
                 const freshState = business?.id ? await loadRomaFinanceData(business) : {};
                 setState((current) => unirConServidor(current, freshState));
+                if (business?.id) ponerTasasAlDia(freshState);
             } catch (error) {
                 console.error('No se pudo sincronizar:', error);
                 setState((current) => ({
@@ -1095,7 +1161,7 @@ function FinanceProvider({ children }) {
                 }));
             }
         }
-    }), [queueSync, pushPendingChanges, guardarEnServidor]);
+    }), [queueSync, pushPendingChanges, guardarEnServidor, ponerTasasAlDia]);
 
     // Vuelve la conexion (o se vuelve a la app): se sube solo lo que quedo en el telefono.
     React.useEffect(() => {

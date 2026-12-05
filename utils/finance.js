@@ -262,6 +262,22 @@ function planificarTasasPorFecha(state, config, tramosAnteriores = []) {
     return { cobros, gastos };
 }
 
+// Cobros y gastos que el servidor tiene con otra tasa que la de su fecha. El
+// servidor guarda cada cobro con la tasa del dia en que se guardo y no la
+// cambia despues (comprobado en produccion el 05-12-2026); la funcion
+// fijar_tasas_por_fecha_roma_finanzas (supabase/fase0-servidor-2-tasas.sql) los
+// pone al dia con la misma regla que getTasaEnFecha. Solo hay algo que hacer
+// en los salones con tasas por fecha (12 de 95 el 05-12-2026).
+function idsConTasaPorFechaDesfasada(state) {
+    const config = state?.config || {};
+    if (!getTasasPorFecha(config).length) return { cobros: [], gastos: [] };
+    const { cobros, gastos } = planificarTasasPorFecha(state, config, []);
+    return {
+        cobros: cobros.map((entry) => String(entry.id)),
+        gastos: gastos.map((entry) => String(entry.id))
+    };
+}
+
 function validateFinanceConfig(config) {
     const errors = [];
     const mainCurrency = config.mainCurrency || 'CUP';
@@ -1056,6 +1072,7 @@ if (typeof module !== 'undefined' && module.exports) {
         recalcularDineroDeCobro,
         recalcularDineroDeGasto,
         planificarTasasPorFecha,
+        idsConTasaPorFechaDesfasada,
         convertToMainCurrency,
         createMoneySnapshot,
         getHistoricalAmountMain,

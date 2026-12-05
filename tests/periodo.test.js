@@ -7,7 +7,8 @@ const {
     estimarServiciosDelMes,
     gastosFijosParaRepartir,
     gastosFijosPendientesDelMes,
-    getMonthBounds
+    getMonthBounds,
+    idsConTasaPorFechaDesfasada
 } = require('../utils/finance.js');
 
 const config = { mainCurrency: 'CUP', desiredMargin: 60, rates: { USD: 400 } };
@@ -173,5 +174,26 @@ test('pagos mensuales pendientes: los del mes pasado que faltan este mes', () =>
         gastosFijosPendientesDelMes(entries, '2027-01-05').map((p) => [p.category, p.amount]),
         [['Corriente', 3500]],
         'en enero el mes pasado es diciembre, con su importe de diciembre'
+    );
+});
+
+test('tasa por fecha: encuentra lo que el servidor guardo con otra tasa', () => {
+    const conTramo = {
+        config: { ...config, rates: { ...config.rates, MLC: 200, EUR: 420, historial: [{ moneda: 'USD', desde: '2026-11-01', hasta: '2026-11-30', tasa: 350 }] } },
+        incomeEntries: [
+            { id: 'nov', date: '2026-11-10', amount: 10, currency: 'USD', rateToMain: 400, amountMain: 4000 },
+            { id: 'nov-bien', date: '2026-11-11', amount: 10, currency: 'USD', rateToMain: 350, amountMain: 3500 },
+            { id: 'dic', date: '2026-12-02', amount: 10, currency: 'USD', rateToMain: 400, amountMain: 4000 },
+            { id: 'cup', date: '2026-11-10', amount: 3000, currency: 'CUP', rateToMain: 1, amountMain: 3000 }
+        ],
+        expenseEntries: [
+            { id: 'g', date: '2026-11-15', amount: 20, currency: 'USD', rateToMain: 400, amountMain: 8000 }
+        ]
+    };
+    assert.deepEqual(idsConTasaPorFechaDesfasada(conTramo), { cobros: ['nov'], gastos: ['g'] });
+    assert.deepEqual(
+        idsConTasaPorFechaDesfasada({ ...conTramo, config }),
+        { cobros: [], gastos: [] },
+        'sin tasas por fecha no hay nada que hacer'
     );
 });

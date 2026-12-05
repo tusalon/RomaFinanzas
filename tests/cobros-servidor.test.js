@@ -45,7 +45,7 @@ function cargar({ rpc, tabla, token = 'token-de-prueba' }) {
         }
     };
     vm.createContext(contexto);
-    vm.runInContext(`${fuente.slice(desde, hasta)}\nthis.api = { cargarCobrosDeReservas, aplicarFichaACobrosEnServidor };`, contexto);
+    vm.runInContext(`${fuente.slice(desde, hasta)}\nthis.api = { cargarCobrosDeReservas, aplicarFichaACobrosEnServidor, fijarTasasPorFechaEnServidor };`, contexto);
     return { api: contexto.api, llamadas };
 }
 
@@ -106,4 +106,25 @@ test('aplicar ficha: devuelve lo que cambio el servidor, null sin la funcion y e
 
     r = cargar({ rpc: () => ({ data: null, error: { code: '57014', message: 'tiempo' } }), tabla: () => ({}) });
     await assert.rejects(r.api.aplicarFichaACobrosEnServidor(['1']));
+});
+
+test('tasas por fecha: manda tipo e ids, devuelve las filas, null sin la funcion', async () => {
+    let r = cargar({
+        rpc: (nombre, args) => {
+            assert.equal(nombre, 'fijar_tasas_por_fecha_roma_finanzas');
+            assert.equal(JSON.stringify(args), JSON.stringify({ p_token: 'token-de-prueba', p_tipo: 'income', p_ids: ['7'] }));
+            return { data: { ok: true, filas: [{ id: '7', amount_main: 3500, version: 3 }] }, error: null };
+        },
+        tabla: () => ({})
+    });
+    assert.deepEqual(await r.api.fijarTasasPorFechaEnServidor('income', [7]), [{ id: '7', amount_main: 3500, version: 3 }]);
+
+    r = cargar({ rpc: () => sinFuncion, tabla: () => ({}) });
+    assert.equal(await r.api.fijarTasasPorFechaEnServidor('expense', ['1']), null);
+
+    r = cargar({ rpc: () => ({ data: { ok: false, motivo: 'sesion_vencida' }, error: null }), tabla: () => ({}) });
+    await assert.rejects(r.api.fijarTasasPorFechaEnServidor('income', ['1']), /sesion_vencida/);
+
+    r = cargar({ rpc: () => ({ data: null, error: null }), tabla: () => ({}), token: '' });
+    await assert.rejects(r.api.fijarTasasPorFechaEnServidor('income', ['1']), /Sin sesión/);
 });

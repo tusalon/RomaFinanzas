@@ -920,6 +920,25 @@ async function cargarCobrosDeReservas(negocioId) {
     return { fechas, monedas };
 }
 
+// Rehace en el servidor el dinero de cobros ('income') o gastos ('expense')
+// con la tasa de SU fecha (supabase/fase0-servidor-2-tasas.sql). Devuelve las
+// filas que cambiaron, o null si el servidor aun no tiene la funcion.
+async function fijarTasasPorFechaEnServidor(tipo, ids) {
+    const token = getRomaSessionToken();
+    if (!token) throw new Error('Sin sesión activa con el servidor.');
+    const { data, error } = await romaSupabase.rpc('fijar_tasas_por_fecha_roma_finanzas', {
+        p_token: token,
+        p_tipo: tipo,
+        p_ids: ids.map(String)
+    });
+    if (error) {
+        if (error.code === 'PGRST202' || error.code === '42883') return null;
+        throw error;
+    }
+    if (data?.ok !== true) throw new Error(`El servidor no puso al día las tasas (${data?.motivo || 'sin motivo'}).`);
+    return Array.isArray(data.filas) ? data.filas : [];
+}
+
 // Pone en el servidor el costo de la ficha a los cobros SIN costo de la lista
 // (supabase/fase0-servidor.sql). El guardado normal de un cobro conserva su
 // costo si no cambian servicio ni fecha, y por eso "aplicar a cobros
