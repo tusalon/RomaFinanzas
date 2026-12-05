@@ -10,7 +10,11 @@ const {
     getMonthBounds,
     idsConTasaPorFechaDesfasada,
     buildCierreDeCaja,
-    buildPagosEquipo
+    buildPagosEquipo,
+    buildComparacionMes,
+    buildGananciaPorHora,
+    buildPorDiaSemana,
+    buildPuntoEquilibrio
 } = require('../utils/finance.js');
 
 const config = { mainCurrency: 'CUP', desiredMargin: 60, rates: { USD: 400 } };
@@ -249,4 +253,46 @@ test('pagos al equipo: comision sin propinas, renta fija, y una cita de varios s
         ['Yuli', 1, 4000, 300, 1600, 0, 'semana'],
         ['Ana', 1, 2000, 0, 0, 5000, 'mes']
     ], 'la que ya no trabaja y no atendio nada no sale');
+});
+
+test('comparar: este mes contra los mismos dias del mes anterior', () => {
+    const state = {
+        config,
+        costSheets: [],
+        incomeEntries: [
+            cobro('d1', '2026-12-02', 3000),
+            cobro('d2', '2026-12-05', 3000),
+            cobro('n1', '2026-11-03', 2000),
+            cobro('n2', '2026-11-20', 9000)
+        ],
+        expenseEntries: []
+    };
+    const c = buildComparacionMes(state, '2026-12', '2026-12-05');
+    assert.equal(c.dias, 5);
+    assert.equal(c.previo.incomeTotal, 2000, 'del 1 al 5 de noviembre, no el mes entero');
+    assert.equal(c.cambioIngresos, 200);
+    assert.equal(c.cambioCobros, 1);
+    const cerrado = buildComparacionMes(state, '2026-11', '2026-12-05');
+    assert.equal(cerrado.actual.incomeTotal, 11000, 'un mes cerrado va entero');
+});
+
+test('ganancia por hora, por dia de la semana y punto de equilibrio', () => {
+    const state = {
+        config,
+        services: [{ id: 's1', name: 'Manicura', duration: 60 }, { id: 's2', name: 'Cejas', duration: 15 }],
+        costSheets: [FICHA],
+        incomeEntries: [
+            cobro('c1', '2026-12-01', 3000, { costSheetId: 'f1', unitCostMain: 1000 }),
+            { ...cobro('c2', '2026-12-05', 1000), serviceId: 's2' }
+        ],
+        expenseEntries: [gasto('r', '2026-12-01', 'fijo', 'Renta', 31000)]
+    };
+    const mes = buildFinancePeriod(state, DIC);
+    assert.deepEqual(buildGananciaPorHora(mes, state).map((r) => [r.name, Math.round(r.porHora)]), [['Cejas', 4000], ['Manicura', 2600]]);
+    const dias = buildPorDiaSemana(mes, state);
+    assert.deepEqual([dias[1].dia, dias[1].cobros, dias[5].dia, dias[5].ingresos], ['Martes', 1, 'Sábado', 1000]);
+    const pe = buildPuntoEquilibrio(state, '2026-12-05');
+    assert.equal(pe.deja, 1800, '(3000 + 1000 - 400) / 2 cobros');
+    assert.equal(pe.necesarios, 18, '31000 / 1800, hacia arriba');
+    assert.equal(pe.faltan, 16);
 });

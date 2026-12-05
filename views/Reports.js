@@ -25,6 +25,13 @@ function Reports({ onBack }) {
         missingCostCount
     } = period;
     const serviceStats = buildServiceStats(period, state);
+    const comparacion = buildComparacionMes(state, selectedMonth, today);
+    const porHora = buildGananciaPorHora(period, state);
+    const porDia = buildPorDiaSemana(period, state);
+    const maxDia = Math.max(...porDia.map((row) => row.ingresos), 1);
+    const puntoEquilibrio = selectedMonth === today.slice(0, 7) ? buildPuntoEquilibrio(state, today) : null;
+    const nombreMesAnterior = new Date(`${comparacion.mesAnterior}-01T12:00:00`).toLocaleDateString('es-CU', { month: 'long' });
+    const textoCambio = (valor) => (valor === null ? 'sin datos del mes anterior' : `${valor >= 0 ? '+' : ''}${valor.toFixed(0)} %`);
 
     const expenseStats = Object.values(period.expenseRows.reduce((acc, row) => {
         const name = row.entry.category || 'Otro';
@@ -117,6 +124,37 @@ function Reports({ onBack }) {
                 </div>
             </details>
 
+            <div className="card p-4 space-y-2">
+                <p className="text-xs font-black uppercase tracking-wide text-gray-400">
+                    Comparado con {nombreMesAnterior}{selectedMonth === today.slice(0, 7) ? ` (del 1 al ${comparacion.dias})` : ''}
+                </p>
+                <div className="flex justify-between text-sm">
+                    <span className="text-gray-600">Entró</span>
+                    <strong>{formatMoney(comparacion.actual.incomeTotal, mainCurrency)} <span className={comparacion.cambioIngresos !== null && comparacion.cambioIngresos < 0 ? 'text-red-700' : 'text-green-700'}>({textoCambio(comparacion.cambioIngresos)})</span></strong>
+                </div>
+                <div className="flex justify-between text-sm">
+                    <span className="text-gray-600">Te quedó</span>
+                    <strong>{formatMoney(comparacion.actual.profit, mainCurrency)} <span className={comparacion.cambioGanancia !== null && comparacion.cambioGanancia < 0 ? 'text-red-700' : 'text-green-700'}>({textoCambio(comparacion.cambioGanancia)})</span></strong>
+                </div>
+                <div className="flex justify-between text-sm">
+                    <span className="text-gray-600">Servicios</span>
+                    <strong>{comparacion.actual.incomeEntries.length} ({comparacion.cambioCobros >= 0 ? '+' : ''}{comparacion.cambioCobros})</strong>
+                </div>
+            </div>
+
+            {puntoEquilibrio && puntoEquilibrio.necesarios !== null && (
+                <div className={`rounded-2xl border p-4 ${puntoEquilibrio.faltan > 0 ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-green-200 bg-green-50 text-green-900'}`}>
+                    <p className="font-bold">
+                        {puntoEquilibrio.faltan > 0
+                            ? `Te faltan ${puntoEquilibrio.faltan} servicio(s) este mes para cubrir tus pagos mensuales.`
+                            : 'Ya cubriste tus pagos mensuales de este mes.'}
+                    </p>
+                    <p className="text-sm mt-1">
+                        Cada servicio te deja unos {formatMoney(puntoEquilibrio.deja, mainCurrency)} después de materiales. Necesitas {puntoEquilibrio.necesarios} al mes para pagar {formatMoney(puntoEquilibrio.fijos, mainCurrency)}; llevas {puntoEquilibrio.hechos}.
+                    </p>
+                </div>
+            )}
+
             {missingCostCount > 0 && (
                 <div className="rounded-2xl border border-orange-200 bg-orange-50 p-4 text-orange-800">
                     <p className="font-bold">Falta calcular el costo de {missingCostCount} cobro(s)</p>
@@ -141,6 +179,33 @@ function Reports({ onBack }) {
                         ))}
                     </div>
                 )}
+                </div>
+            </details>
+
+            {porHora.length > 0 && (
+                <details className="simple-details">
+                    <summary>Ver cuánto deja cada servicio por hora</summary>
+                    <div className="pt-4 space-y-3">
+                        {porHora.map((row) => (
+                            <div key={row.name} className="flex justify-between gap-3 text-sm border-b border-gray-100 pb-2 last:border-0">
+                                <span><strong className="text-gray-900">{row.name}</strong><br /><span className="text-xs text-gray-500">{row.count} servicio(s), {Math.round(row.minutos / 60 * 10) / 10} h</span></span>
+                                <strong className={row.porHora >= 0 ? 'text-green-700' : 'text-red-700'}>{formatMoney(row.porHora, mainCurrency)} / h</strong>
+                            </div>
+                        ))}
+                        <p className="text-xs text-gray-500">Precio menos materiales, dividido entre el tiempo que dura cada servicio.</p>
+                    </div>
+                </details>
+            )}
+
+            <details className="simple-details">
+                <summary>Ver qué días entra más</summary>
+                <div className="pt-4 space-y-3">
+                    {porDia.map((row) => (
+                        <div key={row.dia}>
+                            <div className="flex justify-between gap-3 text-sm"><span className="font-bold text-gray-700">{row.dia}</span><span>{row.cobros} · <strong>{formatMoney(row.ingresos, mainCurrency)}</strong></span></div>
+                            <div className="h-2 rounded-full bg-gray-100 mt-1 overflow-hidden"><div className="h-full rounded-full bg-pink-400" style={{ width: `${row.ingresos > 0 ? Math.max(3, (row.ingresos / maxDia) * 100) : 0}%` }}></div></div>
+                        </div>
+                    ))}
                 </div>
             </details>
 

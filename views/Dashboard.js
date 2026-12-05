@@ -22,6 +22,7 @@ function Dashboard({ onNavigate }) {
         return acc;
     }, {});
 
+    const puntoEquilibrio = buildPuntoEquilibrio(state, today);
     const sortedServices = buildServiceStats(monthPeriod, state)
         .map((row) => ({ ...row, profit: row.contribution }));
     const topService = sortedServices[0];
@@ -72,6 +73,11 @@ function Dashboard({ onNavigate }) {
     const recommendations = [
         state.costSheets.length === 0 ? 'Calcula cuánto te deja cada servicio para conocer tu ganancia.' : '',
         !hasRservasRomaExpenseThisMonth ? 'Anota este mes lo que pagas a RservasRoma como gasto fijo. Escribe el monto real de tu plan, no lo copies de otro negocio.' : '',
+        puntoEquilibrio.necesarios !== null
+            ? (puntoEquilibrio.faltan > 0
+                ? `Te faltan ${puntoEquilibrio.faltan} servicio(s) este mes para cubrir tus pagos mensuales (necesitas ${puntoEquilibrio.necesarios}, llevas ${puntoEquilibrio.hechos}).`
+                : `Ya cubriste tus pagos mensuales de este mes con ${puntoEquilibrio.hechos} servicio(s).`)
+            : '',
         expensePressure > 35 ? 'Los gastos del mes están altos frente a los ingresos. Revisa gastos fijos, cotidianos y herramientas.' : '',
         topService ? `${topService.name} es tu servicio más rentable del mes: dejó aproximadamente ${formatMoney(topService.profit, mainCurrency)} en ${topService.count} cita(s), después de materiales.` : '',
         lowService ? `${lowService.name} es el servicio que menos ganancia dejó este mes.` : '',

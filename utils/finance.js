@@ -641,6 +641,87 @@ function buildServiceStats(period, state) {
     return Object.values(rows).sort((a, b) => b.contribution - a.contribution);
 }
 
+// COMPARAR
+// Este mes contra el anterior en los MISMOS dias (si hoy es dia 5, del 1 al 5
+// de los dos meses). Es justo porque los pagos mensuales se reparten por dia.
+// Un mes ya cerrado se compara entero con el anterior entero.
+function buildComparacionMes(state, monthKey, todayKey = getTodayKey()) {
+    const { from, to: finMes } = getMonthBounds(`${monthKey}-01`);
+    const esMesActual = monthKey === todayKey.slice(0, 7);
+    const dias = esMesActual ? Number(todayKey.slice(8, 10)) : getDaysInMonthOfKey(from);
+    const anteriorKey = getPreviousMonthKey(from);
+    const anterior = getMonthBounds(`${anteriorKey}-01`);
+    const diasAnterior = Math.min(dias, getDaysInMonthOfKey(anterior.from));
+    const actual = buildFinancePeriod(state, { from, to: esMesActual ? todayKey : finMes });
+    const previo = buildFinancePeriod(state, {
+        from: anterior.from,
+        to: esMesActual ? `${anteriorKey}-${padDatePart(diasAnterior)}` : anterior.to
+    });
+    // Sin cobros el mes anterior no hay con que comparar: un % salido solo de
+    // los pagos mensuales confunde mas que ayuda.
+    const hayPrevio = previo.incomeEntries.length > 0;
+    const cambio = (a, b) => (hayPrevio && b !== 0 ? ((a - b) / Math.abs(b)) * 100 : null);
+    return {
+        dias,
+        mesAnterior: anteriorKey,
+        actual,
+        previo,
+        cambioIngresos: cambio(actual.incomeTotal, previo.incomeTotal),
+        cambioGanancia: cambio(actual.profit, previo.profit),
+        cambioCobros: actual.incomeEntries.length - previo.incomeEntries.length
+    };
+}
+
+// Cuanto deja cada servicio por hora de trabajo (precio menos materiales,
+// dividido entre el tiempo que dura). Un servicio corto y barato puede dejar
+// mas por hora que uno largo y caro.
+function buildGananciaPorHora(period, state) {
+    const duracionPorNombre = new Map((state?.services || []).map((service) => [service.name, toNumber(service.duration)]));
+    return buildServiceStats(period, state)
+        .map((row) => {
+            const minutos = (duracionPorNombre.get(row.name) || 0) * row.count;
+            return { ...row, minutos, porHora: minutos > 0 ? (row.contribution / minutos) * 60 : null };
+        })
+        .filter((row) => row.porHora !== null)
+        .sort((a, b) => b.porHora - a.porHora);
+}
+
+const DIAS_SEMANA = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
+
+// Lo que entra cada dia de la semana, para saber que dias llenar.
+function buildPorDiaSemana(period, state) {
+    const filas = DIAS_SEMANA.map((dia) => ({ dia, cobros: 0, ingresos: 0 }));
+    period.incomeEntries.forEach((entry) => {
+        const fecha = keyToDate(entry.date);
+        if (!fecha) return;
+        const fila = filas[(fecha.getDay() + 6) % 7];
+        fila.cobros += 1;
+        fila.ingresos += getHistoricalAmountMain(entry, state?.config || {});
+    });
+    return filas;
+}
+
+// Cuantos servicios hacen falta al mes para cubrir los pagos mensuales y los
+// equipos, con lo que deja de media cada servicio despues de materiales. La
+// media sale de este mes; si aun no hay cobros, del mes pasado.
+function buildPuntoEquilibrio(state, todayKey = getTodayKey()) {
+    const mes = buildFinancePeriod(state, getMonthBounds(todayKey));
+    const fijos = Math.round(sumBy(mes.expenseRows.filter((row) => row.type === 'fijo' || row.type === 'herramienta'), (row) => row.impact) * 100) / 100;
+    const base = mes.incomeEntries.length
+        ? mes
+        : buildFinancePeriod(state, getMonthBounds(`${getPreviousMonthKey(todayKey)}-01`));
+    const deja = base.incomeEntries.length ? (base.incomeTotal - base.serviceCostTotal) / base.incomeEntries.length : 0;
+    if (fijos <= 0 || deja <= 0) return { fijos, deja, necesarios: null, hechos: mes.incomeEntries.length, faltan: null };
+    const necesarios = Math.ceil(fijos / deja);
+    return {
+        fijos,
+        deja,
+        necesarios,
+        hechos: mes.incomeEntries.length,
+        faltan: Math.max(necesarios - mes.incomeEntries.length, 0)
+    };
+}
+
 // PAGOS AL EQUIPO (opcional y apagado por defecto: muchas trabajan solas)
 // Por profesional y periodo: citas atendidas, lo cobrado y lo que le toca.
 // - comision: un % de lo cobrado, sin propinas (la propina es entera suya).
@@ -1201,6 +1282,10 @@ if (typeof module !== 'undefined' && module.exports) {
         buildServiceStats,
         buildCierreDeCaja,
         buildPagosEquipo,
+        buildComparacionMes,
+        buildGananciaPorHora,
+        buildPorDiaSemana,
+        buildPuntoEquilibrio,
         estimarServiciosDelMes,
         gastosFijosParaRepartir,
         gastosFijosPendientesDelMes,
