@@ -1118,43 +1118,6 @@ function buildFinanceSeedState(business) {
     return seed;
 }
 
-async function seedRomaFinanceDataIfNeeded(business, services, materials, config) {
-    let seededServices = Array.isArray(services) ? services : [];
-    let seededMaterials = Array.isArray(materials) ? materials : [];
-
-    if (!Array.isArray(services) || services.length === 0) {
-        const businessServicesResponse = await romaSupabase
-            .from('servicios')
-            .select('id,nombre,categoria,precio,duracion,activo')
-            .eq('negocio_id', business.id)
-            .eq('activo', true)
-            .order('id', { ascending: true });
-
-        if (businessServicesResponse.error) throw businessServicesResponse.error;
-
-        seededServices = (businessServicesResponse.data || [])
-            .map((row) => mapBusinessServiceToFinance(row, config))
-            .map((service) => ({
-                negocio_id: business.id,
-                id: service.id,
-                name: service.name,
-                category: service.category,
-                price: service.price,
-                duration: service.duration,
-                currency: service.currency,
-                active: service.active !== false,
-                default_materials: service.defaultMaterials || [],
-                updated_at: new Date().toISOString()
-            }));
-    }
-
-    if (!Array.isArray(materials) || materials.length === 0) {
-        seededMaterials = [];
-    }
-
-    return { services: seededServices, materials: seededMaterials };
-}
-
 async function syncRomaFinanceServicesFromBusiness(business, currentServices = [], config = {}, catalogRows = null) {
     const businessServicesResponse = Array.isArray(catalogRows)
         ? { data: catalogRows, error: null }

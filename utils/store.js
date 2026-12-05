@@ -345,6 +345,21 @@ function planMaterialDeCitas(state) {
     };
 }
 
+// Un choque de version ("cambio en otro dispositivo") dejaba la cola atascada
+// para siempre: ese cambio y todo lo de detras se quedaban sin subir. Ahora
+// se reintenta una vez sin version y gana lo ultimo que se anoto en este
+// telefono.
+// ponytail: gana el ultimo que guarda. Si algun dia dos personas editan lo
+// mismo a la vez y hace falta, se fusiona campo a campo.
+async function subirConReintento(guardar, negocioId, registro) {
+    try {
+        return await guardar(negocioId, registro);
+    } catch (error) {
+        if (!/otro dispositivo/i.test(String(error?.message || ''))) throw error;
+        return guardar(negocioId, { ...registro, version: null });
+    }
+}
+
 // Sin respuesta en este tiempo, la pantalla sigue: el cambio ya esta en la cola.
 const ROMA_ESPERA_GUARDADO_MS = 6000;
 
@@ -552,62 +567,33 @@ function FinanceProvider({ children }) {
                 throw new Error('Tus cambios siguen guardados en el teléfono. Entra de nuevo o espera un momento.');
             }
 
-            if (item.type === 'income') {
-                const entry = (stateRef.current.incomeEntries || []).find((row) => row.id === item.id);
-                if (entry) await saveRomaFinanceIncome(negocioId, entry);
-            }
+            const guardado = {
+                income: ['incomeEntries', saveRomaFinanceIncome],
+                expense: ['expenseEntries', saveRomaFinanceExpense],
+                material: ['materials', saveRomaFinanceMaterial],
+                service: ['services', saveRomaFinanceService],
+                costSheet: ['costSheets', saveRomaFinanceCostSheet],
+                inventoryMovement: ['inventoryMovements', saveRomaFinanceInventoryMovement]
+            }[item.type];
+            const borrado = {
+                deleteIncome: deleteRomaFinanceIncome,
+                deleteExpense: deleteRomaFinanceExpense,
+                deleteMaterial: deleteRomaFinanceMaterial,
+                deleteService: deleteRomaFinanceService,
+                deleteCostSheet: deleteRomaFinanceCostSheet,
+                deleteInventoryMovement: deleteRomaFinanceInventoryMovement
+            }[item.type];
 
-            if (item.type === 'deleteIncome') {
-                await deleteRomaFinanceIncome(negocioId, item.id);
+            if (guardado) {
+                const [coleccion, guardar] = guardado;
+                const registro = (stateRef.current[coleccion] || []).find((row) => row.id === item.id);
+                // Con la version nueva el siguiente guardado de este registro no choca.
+                if (registro) applyServerVersion(registro, await subirConReintento(guardar, negocioId, registro));
             }
-
-            if (item.type === 'expense') {
-                const entry = (stateRef.current.expenseEntries || []).find((row) => row.id === item.id);
-                if (entry) await saveRomaFinanceExpense(negocioId, entry);
-            }
-
-            if (item.type === 'deleteExpense') {
-                await deleteRomaFinanceExpense(negocioId, item.id);
-            }
-
-            if (item.type === 'material') {
-                const material = (stateRef.current.materials || []).find((row) => row.id === item.id);
-                if (material) await saveRomaFinanceMaterial(negocioId, material);
-            }
-
-            if (item.type === 'deleteMaterial') {
-                await deleteRomaFinanceMaterial(negocioId, item.id);
-            }
-
-            if (item.type === 'service') {
-                const service = (stateRef.current.services || []).find((row) => row.id === item.id);
-                if (service) await saveRomaFinanceService(negocioId, service);
-            }
-
-            if (item.type === 'deleteService') {
-                await deleteRomaFinanceService(negocioId, item.id);
-            }
-
-            if (item.type === 'costSheet') {
-                const sheet = (stateRef.current.costSheets || []).find((row) => row.id === item.id);
-                if (sheet) await saveRomaFinanceCostSheet(negocioId, sheet);
-            }
-
-            if (item.type === 'deleteCostSheet') {
-                await deleteRomaFinanceCostSheet(negocioId, item.id);
-            }
-
-            if (item.type === 'inventoryMovement') {
-                const movement = (stateRef.current.inventoryMovements || []).find((row) => row.id === item.id);
-                if (movement) await saveRomaFinanceInventoryMovement(negocioId, movement);
-            }
-
-            if (item.type === 'deleteInventoryMovement') {
-                await deleteRomaFinanceInventoryMovement(negocioId, item.id);
-            }
-
+            if (borrado) await borrado(negocioId, item.id);
             if (item.type === 'config') {
-                await saveRomaFinanceConfig(negocioId, stateRef.current.config);
+                const config = stateRef.current.config;
+                applyServerVersion(config, await subirConReintento(saveRomaFinanceConfig, negocioId, config));
             }
 
             // Lo que ya subio sale de la cola: reenviarlo choca por version y la dejaba atascada.
