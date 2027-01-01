@@ -70,9 +70,20 @@ function Team() {
             guardarAjustes({ ajustes: { ...ajustes, [id]: siguiente } });
         }
     };
+    // Al salir del campo se guarda. El porcentaje se deja entre 0 y 100 y el
+    // campo ensena el numero corregido, para que se vea que se ajusto.
     const guardarNumero = (id) => {
         if (!borradores[id]) return;
-        guardarAjustes({ ajustes: { ...ajustes, [id]: borradores[id] } });
+        const borrador = { ...borradores[id] };
+        if (borrador.porcentaje !== undefined && borrador.porcentaje !== '') {
+            const limitado = limitarPorcentajeComision(borrador.porcentaje);
+            if (limitado !== toNumber(borrador.porcentaje)) {
+                setAviso('La comisión va de 0 a 100 %. La dejé en ' + limitado + ' %.');
+            }
+            borrador.porcentaje = limitado;
+            setBorradores((actual) => ({ ...actual, [id]: borrador }));
+        }
+        guardarAjustes({ ajustes: { ...ajustes, [id]: borrador } });
     };
     const valor = (id, campo) => (borradores[id]?.[campo] ?? ajustes[id]?.[campo] ?? '');
 
@@ -170,7 +181,7 @@ function Team() {
                         </label>
                         {fila.modo === 'comision' && (
                             <label className="block">
-                                <span className="label">Porcentaje</span>
+                                <span className="label">Porcentaje (0 a 100)</span>
                                 <input type="text" inputMode="decimal" className="input-field" placeholder="40" value={valor(fila.id, 'porcentaje')}
                                     onChange={(event) => cambiarAjuste(fila.id, 'porcentaje', event.target.value)} onBlur={() => guardarNumero(fila.id)} />
                             </label>

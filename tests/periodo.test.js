@@ -12,6 +12,7 @@ const {
     buildCierreDeCaja,
     buildPagosEquipo,
     prefijoPagoEquipo,
+    limitarPorcentajeComision,
     buildComparacionMes,
     buildGananciaPorHora,
     buildPorDiaSemana,
@@ -354,4 +355,14 @@ test('pagos al equipo: lo ya anotado en el periodo se descuenta y no se paga dos
     // Un pago de otro mes no cuenta, y pagar de mas no deja un numero negativo.
     state.expenseEntries.push(pago('p0', '2026-11-30', 'Ana', 900, 'noviembre'), pago('p2', '2026-12-09', 'Ana', 700, 'diciembre'));
     assert.deepEqual([ana(mes).pagado, ana(mes).falta], [2300, 0]);
+});
+
+test('pagos al equipo: la comision no pasa de 100 % ni baja de 0', () => {
+    assert.deepEqual(['40', 150, -20, '', 'abc', '100'].map(limitarPorcentajeComision), [40, 100, 0, 0, 0, 100]);
+    const state = { config, incomeEntries: [cobro('c10', '2026-12-08', 4000, { bookingId: '10' })], expenseEntries: [] };
+    const equipo = { profesionales: [{ id: 1, nombre: 'Ana' }], citas: [{ id: 10, profesional_id: '1' }] };
+    const fila = (porcentaje) => buildPagosEquipo(state, equipo, { 1: { modo: 'comision', porcentaje } }, { from: '2026-12-01', to: '2026-12-31' })[0];
+    // Un ajuste viejo guardado con 400 % no paga mas de lo cobrado.
+    assert.deepEqual([fila(400).porcentaje, fila(400).leToca], [100, 4000]);
+    assert.deepEqual([fila(-5).porcentaje, fila(-5).leToca], [0, 0]);
 });
