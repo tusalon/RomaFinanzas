@@ -704,9 +704,15 @@ function buildPorDiaSemana(period, state) {
 // Cuantos servicios hacen falta al mes para cubrir los pagos mensuales y los
 // equipos, con lo que deja de media cada servicio despues de materiales. La
 // media sale de este mes; si aun no hay cobros, del mes pasado.
+// Los pagos son los mismos que reparte la ficha: los de este mes y, si alguno
+// del mes pasado aun no se anoto este mes, ese tambien. Antes solo contaban
+// los ya anotados, y el dia 1 salia "ya cubriste" con la renta sin anotar.
 function buildPuntoEquilibrio(state, todayKey = getTodayKey()) {
     const mes = buildFinancePeriod(state, getMonthBounds(todayKey));
-    const fijos = Math.round(sumBy(mes.expenseRows.filter((row) => row.type === 'fijo' || row.type === 'herramienta'), (row) => row.impact) * 100) / 100;
+    const fijos = Math.round(sumBy(
+        gastosFijosParaRepartir(state?.expenseEntries || [], state?.config || {}, todayKey),
+        (row) => row.amount
+    ) * 100) / 100;
     const base = mes.incomeEntries.length
         ? mes
         : buildFinancePeriod(state, getMonthBounds(`${getPreviousMonthKey(todayKey)}-01`));
