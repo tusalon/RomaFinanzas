@@ -11,6 +11,7 @@ const {
     idsConTasaPorFechaDesfasada,
     buildCierreDeCaja,
     buildPagosEquipo,
+    prefijoPagoEquipo,
     buildComparacionMes,
     buildGananciaPorHora,
     buildPorDiaSemana,
@@ -318,4 +319,39 @@ test('servicios que faltan: el dia 1 cuenta la renta del mes pasado aunque no es
     // Ya anotada en enero, no se cuenta dos veces.
     state.expenseEntries.push(gasto('renta2', '2027-01-01', 'fijo', 'Renta', 10000));
     assert.equal(buildPuntoEquilibrio(state, '2027-01-01').fijos, 10500);
+});
+
+test('pagos al equipo: lo ya anotado en el periodo se descuenta y no se paga dos veces', () => {
+    const equipo = {
+        profesionales: [{ id: 1, nombre: 'Ana' }, { id: 2, nombre: 'Ana María' }],
+        citas: [{ id: 10, profesional_id: '1' }, { id: 11, profesional_id: '2' }, { id: 12, profesional_id: '1' }]
+    };
+    const ajustes = { 1: { modo: 'comision', porcentaje: 40 }, 2: { modo: 'comision', porcentaje: 50 } };
+    const pago = (id, date, nombre, amount, etiqueta) => gasto(id, date, 'cotidiano', 'Comisión', amount, { description: `${prefijoPagoEquipo(nombre)}${etiqueta})` });
+    const state = {
+        config,
+        incomeEntries: [
+            cobro('c10', '2026-12-08', 4000, { bookingId: '10' }),
+            cobro('c11', '2026-12-08', 2000, { bookingId: '11' }),
+            cobro('c12', '2026-12-02', 1000, { bookingId: '12' })
+        ],
+        expenseEntries: []
+    };
+    const semana = { from: '2026-12-07', to: '2026-12-09' };
+    const mes = { from: '2026-12-01', to: '2026-12-31' };
+    const ana = (rango) => buildPagosEquipo(state, equipo, ajustes, rango)[0];
+
+    assert.deepEqual([ana(semana).leToca, ana(semana).pagado, ana(semana).falta], [1600, 0, 1600]);
+
+    // Paga la semana: un segundo toque ya no tiene nada que anotar.
+    state.expenseEntries.push(pago('p1', '2026-12-09', 'Ana', 1600, 'esta semana'));
+    assert.deepEqual([ana(semana).pagado, ana(semana).falta], [1600, 0]);
+    // Al mirar el mes, lo pagado de la semana cuenta: solo falta la cita del dia 2.
+    assert.deepEqual([ana(mes).leToca, ana(mes).pagado, ana(mes).falta], [2000, 1600, 400]);
+    // El pago de Ana no se le apunta a Ana María.
+    const anaMaria = buildPagosEquipo(state, equipo, ajustes, mes)[1];
+    assert.deepEqual([anaMaria.leToca, anaMaria.pagado, anaMaria.falta], [1000, 0, 1000]);
+    // Un pago de otro mes no cuenta, y pagar de mas no deja un numero negativo.
+    state.expenseEntries.push(pago('p0', '2026-11-30', 'Ana', 900, 'noviembre'), pago('p2', '2026-12-09', 'Ana', 700, 'diciembre'));
+    assert.deepEqual([ana(mes).pagado, ana(mes).falta], [2300, 0]);
 });

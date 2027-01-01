@@ -18,6 +18,7 @@ function Team() {
     const [aviso, setAviso] = React.useState('');
     const [periodo, setPeriodo] = React.useState('semana');
     const [borradores, setBorradores] = React.useState({});
+    const [anotando, setAnotando] = React.useState('');
 
     const cargar = React.useCallback(async () => {
         setCargando(true);
@@ -75,26 +76,35 @@ function Team() {
     };
     const valor = (id, campo) => (borradores[id]?.[campo] ?? ajustes[id]?.[campo] ?? '');
 
+    // Solo se anota lo que falta: lo ya anotado en este periodo se descuenta
+    // (buildPagosEquipo). Mientras se guarda, el boton queda apagado.
     const anotarPago = async (fila) => {
-        const monto = Math.round(fila.leToca * 100) / 100;
-        if (monto <= 0) return;
-        await actions.addExpense({
-            date: hoy,
-            type: 'cotidiano',
-            category: 'Comisión',
-            description: `Pago a ${fila.nombre} (${rango.etiqueta})`,
-            amount: monto,
-            currency: mainCurrency,
-            usefulLifeMonths: null,
-            depreciationNote: ''
-        });
-        setAviso(`Anotado: ${formatMoney(monto, mainCurrency)} a ${fila.nombre}, como gasto de hoy.`);
+        const monto = fila.falta;
+        if (monto <= 0 || anotando) return;
+        setAnotando(fila.id);
+        try {
+            await actions.addExpense({
+                date: hoy,
+                type: 'cotidiano',
+                category: 'Comisión',
+                description: `${prefijoPagoEquipo(fila.nombre)}${rango.etiqueta})`,
+                amount: monto,
+                currency: mainCurrency,
+                usefulLifeMonths: null,
+                depreciationNote: ''
+            });
+            setAviso(`Anotado: ${formatMoney(monto, mainCurrency)} a ${fila.nombre}, como gasto de hoy.`);
+        } catch (error) {
+            setAviso(error.message || 'No se pudo anotar el pago.');
+        } finally {
+            setAnotando('');
+        }
     };
 
     const copiar = async (fila) => {
         const texto = fila.modo === 'renta'
             ? `${fila.nombre}: atendiste ${fila.citas} cita(s) ${rango.etiqueta} y cobraste ${formatMoney(fila.cobrado, mainCurrency)}. La renta acordada es ${formatMoney(fila.renta, mainCurrency)} por ${fila.periodoRenta}.`
-            : `${fila.nombre}: atendiste ${fila.citas} cita(s) ${rango.etiqueta} y se cobraron ${formatMoney(fila.cobrado, mainCurrency)}. Te tocan ${formatMoney(fila.leToca, mainCurrency)} (${fila.porcentaje} %)${fila.propinas > 0 ? `, más ${formatMoney(fila.propinas, mainCurrency)} de propinas` : ''}.`;
+            : `${fila.nombre}: atendiste ${fila.citas} cita(s) ${rango.etiqueta} y se cobraron ${formatMoney(fila.cobrado, mainCurrency)}. Te tocan ${formatMoney(fila.leToca, mainCurrency)} (${fila.porcentaje} %)${fila.propinas > 0 ? `, más ${formatMoney(fila.propinas, mainCurrency)} de propinas` : ''}.${fila.pagado > 0 ? ` Ya te pagué ${formatMoney(fila.pagado, mainCurrency)}${fila.falta > 0 ? `; faltan ${formatMoney(fila.falta, mainCurrency)}` : ''}.` : ''}`;
         try {
             await navigator.clipboard.writeText(texto);
             setAviso('Copiado. Pégalo en WhatsApp.');
@@ -189,6 +199,11 @@ function Team() {
                                 <span className="font-bold text-gray-900">Le toca {rango.etiqueta}</span>
                                 <strong className="text-xl font-black text-gray-900">{formatMoney(fila.leToca, mainCurrency)}</strong>
                             </div>
+                            {fila.pagado > 0 && (
+                                <p className="text-sm font-bold text-green-700 mt-1">
+                                    Ya le anotaste {formatMoney(fila.pagado, mainCurrency)}. {fila.falta > 0 ? `Faltan ${formatMoney(fila.falta, mainCurrency)}.` : 'No le debes nada.'}
+                                </p>
+                            )}
                             {fila.propinas > 0 && <p className="text-xs text-pink-600 mt-1">Más {formatMoney(fila.propinas, mainCurrency)} de propinas, enteras suyas.</p>}
                         </div>
                     )}
@@ -202,7 +217,9 @@ function Team() {
                         <div className="grid grid-cols-2 gap-2">
                             <button type="button" className="btn-secondary" onClick={() => copiar(fila)}>Copiar para WhatsApp</button>
                             {fila.modo === 'comision' && (
-                                <button type="button" className="btn-primary" disabled={fila.leToca <= 0} onClick={() => anotarPago(fila)}>Anotar el pago</button>
+                                <button type="button" className="btn-primary" disabled={fila.falta <= 0 || Boolean(anotando)} onClick={() => anotarPago(fila)}>
+                                    {anotando === fila.id ? 'Anotando...' : fila.pagado > 0 && fila.falta > 0 ? 'Anotar lo que falta' : 'Anotar el pago'}
+                                </button>
                             )}
                         </div>
                     )}
@@ -210,7 +227,7 @@ function Team() {
             ))}
 
             <p className="text-xs text-gray-500">
-                Cuentan las citas de tu agenda; los cobros anotados a mano no dicen quién atendió. El pago solo se anota como gasto si tocas «Anotar el pago».
+                Cuentan las citas de tu agenda; los cobros anotados a mano no dicen quién atendió. El pago solo se anota como gasto si tocas «Anotar el pago»; si borras ese gasto, vuelve a salir como pendiente.
             </p>
             <div className="flex justify-between gap-3">
                 <button type="button" className="text-sm font-bold text-gray-600 underline" onClick={cargar} disabled={cargando}>

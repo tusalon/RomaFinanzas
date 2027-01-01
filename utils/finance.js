@@ -735,8 +735,24 @@ function buildPuntoEquilibrio(state, todayKey = getTodayKey()) {
 // - nada: solo se ensena lo que atendio.
 // Quien atendio sale de la agenda (bookingId de la cita); los cobros anotados
 // a mano no tienen profesional. Una cita de varios servicios cuenta una vez.
+//
+// Lo ya pagado: «Anotar el pago» guarda un gasto que empieza por
+// prefijoPagoEquipo(nombre). Los de ese periodo se restan de lo que le toca,
+// para que tocar el boton dos veces, o pagar la semana y luego el mes, no
+// anote el mismo dinero dos veces. Si la duena borra el gasto, vuelve a deberse.
+function prefijoPagoEquipo(nombre) {
+    return `Pago a ${nombre} (`;
+}
+
 function buildPagosEquipo(state, equipo, ajustes = {}, { from, to } = {}) {
     const config = state?.config || {};
+    const pagadoA = (nombre) => {
+        const prefijo = normalizeFinanceText(prefijoPagoEquipo(nombre));
+        return sumBy((state?.expenseEntries || []).filter((entry) => {
+            const dia = String(entry.date || '').slice(0, 10);
+            return dia >= from && dia <= to && normalizeFinanceText(entry.description).startsWith(prefijo);
+        }), (entry) => getHistoricalAmountMain(entry, config));
+    };
     const quienAtendio = new Map((equipo?.citas || []).map((cita) => [String(cita.id), String(cita.profesional_id)]));
     const filas = new Map((equipo?.profesionales || []).map((profesional) => [String(profesional.id), {
         id: String(profesional.id),
@@ -766,11 +782,15 @@ function buildPagosEquipo(state, equipo, ajustes = {}, { from, to } = {}) {
             const ajuste = ajustes[fila.id] || {};
             const modo = ['comision', 'renta'].includes(ajuste.modo) ? ajuste.modo : 'nada';
             const porcentaje = modo === 'comision' ? toNumber(ajuste.porcentaje) : 0;
+            const leToca = (fila.cobrado * porcentaje) / 100;
+            const pagado = modo === 'comision' ? Math.round(pagadoA(fila.nombre) * 100) / 100 : 0;
             return {
                 ...fila,
                 modo,
                 porcentaje,
-                leToca: (fila.cobrado * porcentaje) / 100,
+                leToca,
+                pagado,
+                falta: Math.max(Math.round((leToca - pagado) * 100) / 100, 0),
                 renta: modo === 'renta' ? toNumber(ajuste.renta) : 0,
                 periodoRenta: ajuste.periodo === 'mes' ? 'mes' : 'semana'
             };
@@ -1288,6 +1308,7 @@ if (typeof module !== 'undefined' && module.exports) {
         buildServiceStats,
         buildCierreDeCaja,
         buildPagosEquipo,
+        prefijoPagoEquipo,
         buildComparacionMes,
         buildGananciaPorHora,
         buildPorDiaSemana,
