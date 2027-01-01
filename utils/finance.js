@@ -740,6 +740,11 @@ function buildPuntoEquilibrio(state, todayKey = getTodayKey()) {
 // prefijoPagoEquipo(nombre). Los de ese periodo se restan de lo que le toca,
 // para que tocar el boton dos veces, o pagar la semana y luego el mes, no
 // anote el mismo dinero dos veces. Si la duena borra el gasto, vuelve a deberse.
+// La comision va de 0 a 100 %: con mas de 100 se le pagaria mas de lo cobrado.
+function limitarPorcentajeComision(valor) {
+    return Math.min(Math.max(toNumber(valor), 0), 100);
+}
+
 function prefijoPagoEquipo(nombre) {
     return `Pago a ${nombre} (`;
 }
@@ -781,7 +786,7 @@ function buildPagosEquipo(state, equipo, ajustes = {}, { from, to } = {}) {
         .map((fila) => {
             const ajuste = ajustes[fila.id] || {};
             const modo = ['comision', 'renta'].includes(ajuste.modo) ? ajuste.modo : 'nada';
-            const porcentaje = modo === 'comision' ? toNumber(ajuste.porcentaje) : 0;
+            const porcentaje = modo === 'comision' ? limitarPorcentajeComision(ajuste.porcentaje) : 0;
             const leToca = (fila.cobrado * porcentaje) / 100;
             const pagado = modo === 'comision' ? Math.round(pagadoA(fila.nombre) * 100) / 100 : 0;
             return {
@@ -1309,6 +1314,7 @@ if (typeof module !== 'undefined' && module.exports) {
         buildCierreDeCaja,
         buildPagosEquipo,
         prefijoPagoEquipo,
+        limitarPorcentajeComision,
         buildComparacionMes,
         buildGananciaPorHora,
         buildPorDiaSemana,
