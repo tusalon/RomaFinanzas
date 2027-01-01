@@ -296,3 +296,26 @@ test('ganancia por hora, por dia de la semana y punto de equilibrio', () => {
     assert.equal(pe.necesarios, 18, '31000 / 1800, hacia arriba');
     assert.equal(pe.faltan, 16);
 });
+
+test('servicios que faltan: el dia 1 cuenta la renta del mes pasado aunque no este anotada', () => {
+    const state = {
+        config,
+        services: [],
+        costSheets: [],
+        incomeEntries: [
+            cobro('e1', '2027-01-01', 2500),
+            ...Array.from({ length: 40 }, (_, i) => cobro(`d${i}`, '2026-12-10', 2500))
+        ],
+        expenseEntries: [
+            gasto('renta', '2026-12-03', 'fijo', 'Renta', 10000),
+            gasto('lampara', '2026-10-01', 'herramienta', 'Equipo', 12000, { usefulLifeMonths: 24 })
+        ]
+    };
+    const pe = buildPuntoEquilibrio(state, '2027-01-01');
+    assert.equal(pe.fijos, 10500, 'renta de diciembre + 500 de la lampara');
+    assert.equal(pe.necesarios, 5);
+    assert.equal(pe.faltan, 4, 'con 1 servicio no esta cubierto');
+    // Ya anotada en enero, no se cuenta dos veces.
+    state.expenseEntries.push(gasto('renta2', '2027-01-01', 'fijo', 'Renta', 10000));
+    assert.equal(buildPuntoEquilibrio(state, '2027-01-01').fijos, 10500);
+});

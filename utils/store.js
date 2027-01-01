@@ -254,7 +254,9 @@ function preserveLocalUnsyncedState(freshState, localState) {
     };
 }
 
-function planIncomeInventory(state, income) {
+// omitir(materialId): productos que esta cita no debe tocar (ver
+// planMaterialDeCitas). Los cobros anotados a mano no lo usan.
+function planIncomeInventory(state, income, omitir = null) {
     const previousMovements = (state.inventoryMovements || []).filter((movement) => (
         String(movement.sourceIncomeId || '') === String(income.id)
     ));
@@ -277,6 +279,7 @@ function planIncomeInventory(state, income) {
     requestedUses.forEach((usesUsed, materialId) => {
         const material = materialsById.get(materialId);
         if (!material || toNumber(material.stock) <= 0 || usesUsed <= 0) return;
+        if (omitir && omitir(materialId)) return;
         const packageQuantity = usesUsed / Math.max(toNumber(material.uses), 1);
         const quantityOut = Math.min(packageQuantity, toNumber(material.stock));
         if (quantityOut <= 0) return;
@@ -315,6 +318,10 @@ const DESCUENTO_AGENDA_DESDE = '2026-12-06';
 // Las citas de la agenda que aun no descontaron su material, descontadas una
 // tras otra sobre el mismo inventario. Una cita sin ficha o con productos sin
 // stock no genera nada (y se vuelve a mirar en la proxima carga).
+// Cuando la duena anota a mano cuanto tiene de un producto, ese numero ya
+// cuenta lo gastado hasta ese dia: las citas de antes no lo tocan. Sin esto,
+// anotar el stock por primera vez le restaba de golpe todas las citas viejas
+// (78 citas de diciembre dejaban 2 frascos recien contados en 0,44).
 // ponytail: si dos telefonos cargan la misma cita nueva a la vez, los dos
 // crean el mismo movimiento (mismo id). El segundo que carga despues ya lo ve
 // y no repite; el caso simultaneo exacto queda sin cubrir.
@@ -330,10 +337,19 @@ function planMaterialDeCitas(state) {
         && !conMovimiento.has(String(entry.id))
     ));
 
+    const anotadoEl = new Map();
+    (state.inventoryMovements || []).forEach((movement) => {
+        if (movement.sourceIncomeId) return;
+        const clave = String(movement.materialId);
+        const dia = String(movement.date || '').slice(0, 10);
+        if (dia > (anotadoEl.get(clave) || '')) anotadoEl.set(clave, dia);
+    });
+
     let actual = state;
     const nuevos = [];
     citas.forEach((cita) => {
-        const plan = planIncomeInventory(actual, cita);
+        const diaCita = String(cita.date || '').slice(0, 10);
+        const plan = planIncomeInventory(actual, cita, (materialId) => diaCita < (anotadoEl.get(String(materialId)) || ''));
         if (!plan.newMovements.length) return;
         actual = { ...actual, materials: plan.materials, inventoryMovements: plan.inventoryMovements };
         nuevos.push(...plan.newMovements);
@@ -760,6 +776,18 @@ function FinanceProvider({ children }) {
                     : Math.max(toNumber(material.lowStockThreshold), 0)
             };
 
+            // Si cambia cuanto tiene, queda anotado el dia: las citas de la
+            // agenda anteriores a ese dia ya no descuentan de este producto.
+            const cambioDeStock = savedMaterial.stock - toNumber(existingMaterial?.stock);
+            const movement = cambioDeStock !== 0 ? {
+                id: makeId('inv'),
+                materialId: savedMaterial.id,
+                date: getTodayKey(),
+                movementType: cambioDeStock > 0 ? 'entrada' : 'salida',
+                quantity: cambioDeStock,
+                note: 'Cantidad anotada a mano'
+            } : null;
+
             setState((current) => {
                 const materials = current.materials || [];
                 const exists = materials.some((item) => String(item.id) === String(savedMaterial.id));
@@ -767,14 +795,21 @@ function FinanceProvider({ children }) {
                     ...current,
                     materials: exists
                         ? materials.map((item) => String(item.id) === String(savedMaterial.id) ? savedMaterial : item)
-                        : [savedMaterial, ...materials]
+                        : [savedMaterial, ...materials],
+                    inventoryMovements: movement
+                        ? [movement, ...(current.inventoryMovements || [])]
+                        : current.inventoryMovements
                 };
             });
 
             const negocioId = activeBusinessIdRef.current;
             if (negocioId) {
-                await guardarEnServidor([{ type: 'material', id: savedMaterial.id }], 'Producto guardado en el teléfono. Se subirá cuando haya conexión.', async () => {
+                await guardarEnServidor([
+                    { type: 'material', id: savedMaterial.id },
+                    ...(movement ? [{ type: 'inventoryMovement', id: movement.id }] : [])
+                ], 'Producto guardado en el teléfono. Se subirá cuando haya conexión.', async () => {
                     applyServerVersion(savedMaterial, await saveRomaFinanceMaterial(negocioId, savedMaterial));
+                    if (movement) applyServerVersion(movement, await saveRomaFinanceInventoryMovement(negocioId, movement));
                 });
             }
 

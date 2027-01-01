@@ -71,3 +71,31 @@ test('una cita que ya desconto no vuelve a descontar', () => {
     });
     assert.deepEqual(plan, { nuevos: [], cambiados: [] });
 });
+
+test('anotar el stock a mano no le resta las citas de antes', () => {
+    const citas = [];
+    for (let dia = 6; dia <= 31; dia += 1) {
+        citas.push({ id: `reserva_${dia}`, source: 'reserva', serviceId: 'mani', date: `2026-12-${String(dia).padStart(2, '0')}` });
+    }
+    citas.push({ id: 'reserva_hoy', source: 'reserva', serviceId: 'mani', date: '2027-01-01' });
+    const plan = cargar('2027-01-01')({
+        ...base,
+        // El 1 de enero cuenta sus frascos y anota 2.
+        inventoryMovements: [{ id: 'inv_a', materialId: 'esmalte', date: '2027-01-01', movementType: 'entrada', quantity: 2 }],
+        incomeEntries: citas
+    });
+    assert.deepEqual(plan.nuevos.map((m) => m.id), ['inv_reserva_hoy_esmalte'], 'solo la cita de ese dia en adelante');
+    assert.equal(Number(plan.cambiados[0].stock.toFixed(4)), 1.9);
+});
+
+test('un producto anotado hace tiempo sigue descontando todas las citas', () => {
+    const plan = cargar('2026-12-08')({
+        ...base,
+        inventoryMovements: [{ id: 'inv_a', materialId: 'esmalte', date: '2026-12-01', movementType: 'entrada', quantity: 2 }],
+        incomeEntries: [
+            { id: 'reserva_1', source: 'reserva', serviceId: 'mani', date: '2026-12-06' },
+            { id: 'reserva_2', source: 'reserva', serviceId: 'mani', date: '2026-12-08' }
+        ]
+    });
+    assert.equal(plan.nuevos.length, 2);
+});
