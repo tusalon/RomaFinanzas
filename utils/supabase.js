@@ -769,7 +769,7 @@ function mapBookingToFinanceIncomes(row, services = [], config = {}) {
     // 25-09-2026), manda esa: un servicio con precio en CUP se puede cobrar en
     // USD. Sin ella, la del servicio, como siempre.
     const monedaCobrada = toNumber(row.monto_cobrado) > 0
-        && ['CUP', 'USD', 'MLC', 'EUR'].includes(String(row.moneda_cobrada || '').toUpperCase())
+        && ['CUP', 'USD', 'EUR'].includes(String(row.moneda_cobrada || '').toUpperCase())
         ? String(row.moneda_cobrada).toUpperCase()
         : '';
     const currency = monedaCobrada || (monedas.length === 1 ? monedas[0] : (config.mainCurrency || 'CUP'));
@@ -1333,13 +1333,21 @@ async function loadRomaFinanceData(business) {
     };
 }
 
+// El servidor todavia exige una tasa de MLC mayor que cero para guardar la
+// configuracion, aunque la app ya no la pide. Se manda la que el salon tenia;
+// si nunca puso una, la del dolar. Solo sirve para pasar esa comprobacion.
+function tasasParaElServidor(rates = {}) {
+    if (toNumber(rates.MLC) > 0) return rates;
+    return { ...rates, MLC: toNumber(rates.USD) };
+}
+
 async function saveRomaFinanceConfig(negocioId, config) {
     if (!negocioId) throw new Error('No hay negocio activo.');
     if (getRomaSessionToken()) {
         return applyRomaFinanceChange('save_config', {
             main_currency: config.mainCurrency || 'CUP',
             desired_margin: toNumber(config.desiredMargin) || 60,
-            rates: config.rates || {},
+            rates: tasasParaElServidor(config.rates || {}),
             rates_updated_at: config.ratesUpdatedAt || new Date().toISOString(),
             expected_version: config.version || null
         });

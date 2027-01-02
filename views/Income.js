@@ -166,7 +166,7 @@ function Income({ onNavigate }) {
                     <div>
                         <label className="label">Moneda</label>
                         <select className="input-field" value={form.currency} onChange={(event) => updateField('currency', event.target.value)}>
-                            {SUPPORTED_CURRENCIES.map((currency) => <option key={currency}>{currency}</option>)}
+                            {monedasParaElegir(form.currency).map((currency) => <option key={currency}>{currency}</option>)}
                         </select>
                     </div>
                 </div>
@@ -196,7 +196,7 @@ function Income({ onNavigate }) {
                         <div>
                             <label className="label">Moneda</label>
                             <select className="input-field bg-white" value={form.tipCurrency} onChange={(event) => updateField('tipCurrency', event.target.value)}>
-                                {SUPPORTED_CURRENCIES.map((currency) => <option key={currency}>{currency}</option>)}
+                                {monedasParaElegir(form.tipCurrency).map((currency) => <option key={currency}>{currency}</option>)}
                             </select>
                         </div>
                     </div>

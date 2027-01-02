@@ -23,7 +23,7 @@ La app debe permitir calcular:
 - Ingresos diarios.
 - Gastos diarios.
 - Rentabilidad por servicio.
-- Manejo de monedas CUP, USD, MLC y EUR.
+- Manejo de monedas CUP, USD y EUR (el MLC se quito el 01-01-2027; lo ya anotado en MLC se sigue leyendo).
 
 ## Publico objetivo
 
@@ -280,7 +280,6 @@ Debe incluir:
 
 - Moneda principal: CUP.
 - Tasa USD.
-- Tasa MLC.
 - Tasa EUR.
 - Margen deseado.
 - Nombre del salon.

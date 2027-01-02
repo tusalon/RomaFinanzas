@@ -118,7 +118,7 @@ function Config({ onBack }) {
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
-                    {SUPPORTED_CURRENCIES.map((currency) => (
+                    {monedasParaElegir(form.mainCurrency).map((currency) => (
                         <button
                             key={currency}
                             type="button"
@@ -133,13 +133,13 @@ function Config({ onBack }) {
             </div>
 
             <h3 className="text-sm font-bold text-gray-500 uppercase mb-3 px-1">¿Cuánto vale hoy cada moneda?</h3>
-            <p className="text-xs text-gray-500 mb-3 px-1">Escribe cuántos CUP recibes por 1 USD, 1 MLC o 1 EUR.</p>
+            <p className="text-xs text-gray-500 mb-3 px-1">Escribe cuántos CUP recibes por 1 USD o 1 EUR.</p>
             {state.config.ratesUpdatedAt && (
                 <p className="text-xs text-gray-400 mb-3 px-1">Última actualización: {new Date(state.config.ratesUpdatedAt).toLocaleString('es-CU')}</p>
             )}
             <div className="card p-0 overflow-hidden mb-8">
-                {['USD', 'MLC', 'EUR'].map((currency, index) => (
-                    <div key={currency} className={`mobile-rate-row p-4 flex items-center justify-between ${index < 2 ? 'border-b border-gray-100' : ''} ${index === 1 ? 'bg-gray-50/50' : ''}`}>
+                {['USD', 'EUR'].map((currency, index) => (
+                    <div key={currency} className={`mobile-rate-row p-4 flex items-center justify-between ${index < 1 ? 'border-b border-gray-100' : ''}`}>
                         <div className="flex items-center gap-2">
                             <span className="font-bold text-gray-700 w-12">1 {currency}</span>
                             <div className="icon-arrow-right text-gray-400 text-sm"></div>
@@ -175,7 +175,7 @@ function Config({ onBack }) {
                                 onChange={(event) => cambiarTramo(indice, 'moneda', event.target.value)}
                                 aria-label="Moneda"
                             >
-                                {['USD', 'MLC', 'EUR'].map((m) => <option key={m} value={m}>{m}</option>)}
+                                {monedasParaElegir(tramo.moneda).filter((m) => m !== 'CUP').map((m) => <option key={m} value={m}>{m}</option>)}
                             </select>
                             <span className="text-sm text-gray-500">a</span>
                             <input

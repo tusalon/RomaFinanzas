@@ -140,7 +140,7 @@ function Services({ onBack }) {
                                 value={newService.currency}
                                 onChange={(event) => updateNewService('currency', event.target.value)}
                             >
-                                {SUPPORTED_CURRENCIES.map((currency) => <option key={currency}>{currency}</option>)}
+                                {monedasParaElegir(newService.currency).map((currency) => <option key={currency}>{currency}</option>)}
                             </select>
                         </div>
                     </div>
@@ -230,7 +230,7 @@ function Services({ onBack }) {
                                             value={form.currency}
                                             onChange={(event) => setForm((current) => ({ ...current, currency: event.target.value }))}
                                         >
-                                            {SUPPORTED_CURRENCIES.map((currency) => <option key={currency}>{currency}</option>)}
+                                            {monedasParaElegir(form.currency).map((currency) => <option key={currency}>{currency}</option>)}
                                         </select>
                                     </div>
                                     <input

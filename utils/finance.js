@@ -1,4 +1,17 @@
-const SUPPORTED_CURRENCIES = ['CUP', 'USD', 'MLC', 'EUR'];
+// Las monedas que se pueden elegir: peso cubano, dolar y euro.
+const SUPPORTED_CURRENCIES = ['CUP', 'USD', 'EUR'];
+
+// El MLC se quito el 01-01-2027. Lo que ya estaba anotado en MLC no se toca:
+// se sigue leyendo y convirtiendo con la tasa que tenia guardada, pero no se
+// ofrece para nada nuevo.
+const MONEDAS_ANTERIORES = ['MLC'];
+const MONEDAS_CONOCIDAS = [...SUPPORTED_CURRENCIES, ...MONEDAS_ANTERIORES];
+
+// Para un selector de moneda: las de siempre y, si lo que se esta editando
+// esta en una moneda anterior, tambien esa, para que no cambie sola al abrirlo.
+function monedasParaElegir(actual = '') {
+    return MONEDAS_ANTERIORES.includes(actual) ? [...SUPPORTED_CURRENCIES, actual] : SUPPORTED_CURRENCIES;
+}
 
 const EXPENSE_TYPES = [
     {
@@ -116,7 +129,7 @@ function getRateToMainCurrency(currency, config, fecha = null) {
     const mainCurrency = config.mainCurrency || 'CUP';
     const sourceCurrency = currency || mainCurrency;
 
-    if (!SUPPORTED_CURRENCIES.includes(sourceCurrency) || !SUPPORTED_CURRENCIES.includes(mainCurrency)) {
+    if (!MONEDAS_CONOCIDAS.includes(sourceCurrency) || !MONEDAS_CONOCIDAS.includes(mainCurrency)) {
         return null;
     }
 
@@ -191,8 +204,9 @@ function validarTasasPorFecha(historial = []) {
     const esFecha = (valor) => /^\d{4}-\d{2}-\d{2}$/.test(String(valor || ''));
     historial.forEach((tramo, indice) => {
         const n = indice + 1;
-        if (!SUPPORTED_CURRENCIES.includes(tramo.moneda) || tramo.moneda === 'CUP') {
-            errores.push(`Tasa por fechas ${n}: elige USD, MLC o EUR.`);
+        // Un tramo viejo en MLC se deja pasar: si no, no se podria guardar nada mas.
+        if (!MONEDAS_CONOCIDAS.includes(tramo.moneda) || tramo.moneda === 'CUP') {
+            errores.push(`Tasa por fechas ${n}: elige USD o EUR.`);
         } else if (!esFecha(tramo.desde) || !esFecha(tramo.hasta)) {
             errores.push(`Tasa por fechas ${n}: pon las dos fechas.`);
         } else if (tramo.desde > tramo.hasta) {
@@ -281,7 +295,7 @@ function idsConTasaPorFechaDesfasada(state) {
 function validateFinanceConfig(config) {
     const errors = [];
     const mainCurrency = config.mainCurrency || 'CUP';
-    if (!SUPPORTED_CURRENCIES.includes(mainCurrency)) {
+    if (!MONEDAS_CONOCIDAS.includes(mainCurrency)) {
         errors.push('Selecciona una moneda principal valida.');
     }
 
@@ -839,7 +853,7 @@ function buildCierreDeCaja(state, dayKey) {
         fila(entry.currency || mainCurrency).salidas += toNumber(entry.amount);
     });
 
-    const orden = (moneda) => (moneda === mainCurrency ? -1 : SUPPORTED_CURRENCIES.indexOf(moneda));
+    const orden = (moneda) => (moneda === mainCurrency ? -1 : MONEDAS_CONOCIDAS.indexOf(moneda));
     const monedas = Array.from(porMoneda.values())
         .map((row) => ({ ...row, enCaja: row.efectivo - row.salidas }))
         .sort((a, b) => orden(a.moneda) - orden(b.moneda));
@@ -1270,6 +1284,8 @@ function buildCobrosCsv(rows, mainCurrency) {
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
         SUPPORTED_CURRENCIES,
+        MONEDAS_ANTERIORES,
+        monedasParaElegir,
         EXPENSE_TYPES,
         EXPENSE_CATEGORIES,
         getTodayKey,
