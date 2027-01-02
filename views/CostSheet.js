@@ -431,7 +431,7 @@ function CostSheet({ onBack }) {
                                 value={saleCurrency}
                                 onChange={(event) => setSaleCurrency(event.target.value)}
                             >
-                                {SUPPORTED_CURRENCIES.map((currency) => (
+                                {monedasParaElegir(saleCurrency).map((currency) => (
                                     <option key={currency}>{currency}</option>
                                 ))}
                             </select>
@@ -531,7 +531,7 @@ function CostSheet({ onBack }) {
                                                             value={item.currency || mainCurrency}
                                                             onChange={(event) => updateMaterial(item.id, 'currency', event.target.value)}
                                                         >
-                                                            {SUPPORTED_CURRENCIES.map((currency) => <option key={currency}>{currency}</option>)}
+                                                            {monedasParaElegir(item.currency).map((currency) => <option key={currency}>{currency}</option>)}
                                                         </select>
                                                     </CostSheetFieldRow>
                                                     <CostSheetFieldRow label="Citas que rinde">
@@ -640,7 +640,7 @@ function CostSheet({ onBack }) {
                                                     value={item.currency}
                                                     onChange={(event) => updateExtra(item.id, 'currency', event.target.value)}
                                                 >
-                                                    {SUPPORTED_CURRENCIES.map((currency) => <option key={currency}>{currency}</option>)}
+                                                    {monedasParaElegir(item.currency).map((currency) => <option key={currency}>{currency}</option>)}
                                                 </select>
                                             </CostSheetFieldRow>
                                         </div>

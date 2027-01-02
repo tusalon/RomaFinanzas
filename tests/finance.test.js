@@ -78,7 +78,9 @@ test('suma la propina al dinero ingresado sin mezclarla con el precio del servic
 test('valida tasas y margen antes de guardar configuración', () => {
     assert.deepEqual(validateFinanceConfig(config), []);
     assert.ok(validateFinanceConfig({ ...config, desiredMargin: 100 }).length > 0);
-    assert.ok(validateFinanceConfig({ ...config, rates: { ...config.rates, MLC: 0 } }).length > 0);
+    assert.ok(validateFinanceConfig({ ...config, rates: { ...config.rates, EUR: 0 } }).length > 0);
+    // El MLC ya no se pide: sin su tasa la configuracion se guarda igual.
+    assert.equal(validateFinanceConfig({ ...config, rates: { USD: 350, EUR: 380 } }).length, 0);
 });
 
 test('calcula costo, ganancia, margen y precio recomendado', () => {
@@ -189,4 +191,22 @@ test('auditFinanceState no repite servicios que ya tienen ficha de costo', () =>
     };
     const issues = auditFinanceState(state, reference);
     assert.ok(!issues.some((issue) => issue.id === 'services_without_cost_sheet'));
+});
+
+test('solo se ofrecen CUP, USD y EUR; lo anotado en MLC se sigue leyendo', () => {
+    const f = require('../utils/finance.js');
+    assert.deepEqual(f.SUPPORTED_CURRENCIES, ['CUP', 'USD', 'EUR']);
+    assert.deepEqual(f.monedasParaElegir('USD'), ['CUP', 'USD', 'EUR']);
+    assert.deepEqual(f.monedasParaElegir(''), ['CUP', 'USD', 'EUR']);
+    // Al editar algo que ya estaba en MLC, el selector lo conserva.
+    assert.deepEqual(f.monedasParaElegir('MLC'), ['CUP', 'USD', 'EUR', 'MLC']);
+    // Un cobro viejo en MLC sin foto guardada se convierte con la tasa que tenia el salon.
+    const conMlc = { mainCurrency: 'CUP', desiredMargin: 60, rates: { USD: 350, MLC: 340, EUR: 380 } };
+    assert.equal(f.convertToMainCurrency(10, 'MLC', conMlc), 3400);
+    assert.equal(f.getHistoricalAmountMain({ amount: 10, currency: 'MLC', rateToMain: 300, amountMain: 3000 }, conMlc), 3000, 'con foto, la foto');
+    // Una moneda que Finanzas nunca tuvo no se convierte.
+    assert.equal(f.getRateToMainCurrency('MXN', conMlc), null);
+    // Un tramo viejo de tasa en MLC no impide guardar la configuracion.
+    const conTramo = { ...conMlc, rates: { ...conMlc.rates, historial: [{ moneda: 'MLC', desde: '2026-11-01', hasta: '2026-11-10', tasa: 330 }] } };
+    assert.equal(f.validateFinanceConfig(conTramo).length, 0);
 });

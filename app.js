@@ -102,7 +102,7 @@ function App() {
               <div className="icon-coins text-2xl"></div>
             </div>
             <h2 className="text-xl font-black text-gray-900">Configura tus tasas primero</h2>
-            <p className="text-sm text-gray-600 mt-2">No haremos cálculos con tasas inventadas. Escribe cuánto vale hoy USD, MLC y EUR en CUP.</p>
+            <p className="text-sm text-gray-600 mt-2">No haremos cálculos con tasas inventadas. Escribe cuánto vale hoy el USD y el EUR en CUP.</p>
             <button type="button" onClick={() => navigate('config')} className="btn-primary mt-5">Configurar monedas</button>
           </div>
         </div>
